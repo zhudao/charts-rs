@@ -71,11 +71,9 @@ fn is_valid_id(s: &str) -> bool {
 }
 
 fn strip_markdown_quotes(raw: &str) -> String {
-    let mut s = unquote_text(raw.trim());
-    if let Some(inner) = s.strip_prefix('`').and_then(|r| r.strip_suffix('`')) {
-        s = inner.trim().replace("**", "").replace("__", "");
-    }
-    s
+    // Keep inner backticks intact so `format_and_measure` parses Markdown
+    // emphasis (`**bold**`, `*italic*`, `_italic_`) into styled `<tspan>`s.
+    unquote_text(raw.trim())
 }
 
 fn strip_icons(raw: &str) -> String {
@@ -438,7 +436,7 @@ pub(crate) fn render(
     let mm = parse_mindmap(lines)?;
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);

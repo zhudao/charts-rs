@@ -477,7 +477,7 @@ pub(crate) fn render(
 
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);
@@ -581,13 +581,28 @@ pub(crate) fn render(
         })
         .collect();
 
+    let is_horizontal = matches!(
+        er.direction,
+        super::layout::LayoutDirection::LeftRight | super::layout::LayoutDirection::RightLeft
+    );
     let layout = sugiyama::layout(&LayeredGraph {
         direction: er.direction,
-        rank_sep_extra: 24.0,
+        rank_sep_extra: if is_horizontal { 48.0 } else { 24.0 },
+        node_sep_extra: if is_horizontal { 24.0 } else { 0.0 },
         nodes: layout_nodes,
         edges: layout_edges,
         subgraphs: vec![],
     });
+
+    // Account for bottom-mounted self-loop clearance (loop depth + label pill).
+    let mut layout_h = layout.height;
+    for r in &er.relations {
+        if r.from == r.to {
+            let p = layout.nodes[r.from];
+            let loop_bottom = p.cy + measured[r.from].h * 0.5 + 44.0 + 28.0;
+            layout_h = layout_h.max(loop_bottom);
+        }
+    }
 
     let title_text = if !chart.base.title.text.is_empty() {
         Some(chart.base.title.text.clone())
@@ -597,7 +612,7 @@ pub(crate) fn render(
     let top_header_h = super::compute_header_height(chart, title_text.as_deref(), &theme);
     let content_w = (layout.width + chart.base.margin.left + chart.base.margin.right).max(1.0);
     let content_h =
-        (layout.height + top_header_h + chart.base.margin.top + chart.base.margin.bottom).max(1.0);
+        (layout_h + top_header_h + chart.base.margin.top + chart.base.margin.bottom).max(1.0);
 
     let (mut canvas, out_w, out_h) = super::create_scaled_canvas(chart, content_w, content_h);
     if !palette.bg.is_transparent() {
@@ -619,14 +634,29 @@ pub(crate) fn render(
         bottom: chart.base.margin.bottom,
     });
 
-    // 1. Relationship lines and Crow's Foot markers.
+    // 1. Relationship lines and Crow's Foot markers (pass 1: paths & markers; pass 2: labels).
+    let mut deferred_labels = Vec::new();
     for (idx, r) in er.relations.iter().enumerate() {
         let routed = &layout.edges[idx];
         if routed.waypoints.len() < 2 {
             continue;
         }
         let mut pts = routed.waypoints.clone();
-        if !routed.self_loop {
+        if routed.self_loop {
+            // Route ER self-loops perpendicularly out of the bottom edge so
+            // both Crow's Foot cardinality markers sit fully outside the box.
+            let p = layout.nodes[r.from];
+            let m = &measured[r.from];
+            let dx = (m.w * 0.25).clamp(22.0, 34.0);
+            let bottom = p.cy + m.h * 0.5;
+            let loop_y = bottom + 44.0;
+            pts = vec![
+                super::super::util::Point::from((p.cx - dx, bottom)),
+                super::super::util::Point::from((p.cx - dx, loop_y)),
+                super::super::util::Point::from((p.cx + dx, loop_y)),
+                super::super::util::Point::from((p.cx + dx, bottom)),
+            ];
+        } else {
             let n_pts = pts.len();
             let fp = layout.nodes[r.from];
             let tp = layout.nodes[r.to];
@@ -672,16 +702,19 @@ pub(crate) fn render(
         );
         if let Some(ref lbl) = r.label {
             let ft = format_and_measure(lbl, &font_family, edge_font_size);
-            draw_edge_label(
-                &mut cc,
-                mid,
-                &ft,
-                &palette,
-                palette.text_color,
-                &font_family,
-                edge_font_size,
-            );
+            deferred_labels.push((mid, ft));
         }
+    }
+    for (mid, ft) in deferred_labels {
+        draw_edge_label(
+            &mut cc,
+            mid,
+            &ft,
+            &palette,
+            palette.text_color,
+            &font_family,
+            edge_font_size,
+        );
     }
 
     // 2. Entity cards and multi-column aligned attribute tables.

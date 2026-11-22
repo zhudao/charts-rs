@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use super::base::{ChartBase, check_theme_name, overlay_texts};
 use super::canvas::Canvas;
-use super::common::TextConfig;
+use super::common::{Align, TextConfig, TitleConfig};
 use super::component::Text;
 use super::error::{Error, Result};
 use super::font::{DEFAULT_FONT_FAMILY, measure_text_width_family, text_ellipsis};
@@ -54,15 +54,33 @@ use preprocess::{DiagramKind, preprocess};
 /// `erDiagram`, `mindmap`) size their SVG canvas automatically to fit the
 /// laid-out diagram; setting `width` and/or `height` scales the diagram
 /// proportionally via `viewBox`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MermaidChart {
     /// Shared chart options (`margin`, `font_family`, `title`, `sub_title`,
     /// `background_color`, `compact`, `texts`); exposed directly via `Deref`.
     pub base: ChartBase,
     /// Mermaid diagram source text.
     pub source: String,
+    /// When `true` (the default), safe `click` link directives wrap nodes in
+    /// SVG `<a href="...">` elements. Set to `false` to disable all emitted
+    /// hyperlinks when rendering untrusted input.
+    pub allow_links: bool,
     theme_name: Option<String>,
     explicit_background: bool,
+    explicit_font_family: bool,
+}
+
+impl Default for MermaidChart {
+    fn default() -> Self {
+        Self {
+            base: ChartBase::default(),
+            source: String::new(),
+            allow_links: true,
+            theme_name: None,
+            explicit_background: false,
+            explicit_font_family: false,
+        }
+    }
 }
 
 impl std::ops::Deref for MermaidChart {
@@ -89,8 +107,10 @@ impl MermaidChart {
         let mut chart = Self {
             base: ChartBase::default(),
             source: source.into(),
+            allow_links: true,
             theme_name: (!theme.is_empty()).then(|| theme.to_string()),
             explicit_background: false,
+            explicit_font_family: false,
         };
         let mut y_axis_configs = vec![];
         chart.base.fill_theme(get_theme(theme), &mut y_axis_configs);
@@ -127,6 +147,7 @@ impl MermaidChart {
         }
         if let Some(font_family) = get_string_from_value(&value, "font_family") {
             chart.font_family = font_family;
+            chart.explicit_font_family = true;
         }
         if let Some(bg) = get_color_from_value(&value, "background_color") {
             chart.background_color = bg;
@@ -136,49 +157,8 @@ impl MermaidChart {
             chart.compact = compact;
         }
 
-        if let Some(t) = get_string_from_value(&value, "title_text") {
-            chart.title.text = t;
-        }
-        if let Some(v) = get_f32_from_value(&value, "title_font_size") {
-            chart.title.font.size = v;
-        }
-        if let Some(v) = get_color_from_value(&value, "title_font_color") {
-            chart.title.font.color = v;
-        }
-        if let Some(v) = get_string_from_value(&value, "title_font_weight") {
-            chart.title.font.weight = Some(v);
-        }
-        if let Some(v) = get_margin_from_value(&value, "title_margin") {
-            chart.title.margin = Some(v);
-        }
-        if let Some(v) = get_align_from_value(&value, "title_align") {
-            chart.title.align = v;
-        }
-        if let Some(v) = get_f32_from_value(&value, "title_height") {
-            chart.title.height = v;
-        }
-
-        if let Some(t) = get_string_from_value(&value, "sub_title_text") {
-            chart.sub_title.text = t;
-        }
-        if let Some(v) = get_f32_from_value(&value, "sub_title_font_size") {
-            chart.sub_title.font.size = v;
-        }
-        if let Some(v) = get_color_from_value(&value, "sub_title_font_color") {
-            chart.sub_title.font.color = v;
-        }
-        if let Some(v) = get_string_from_value(&value, "sub_title_font_weight") {
-            chart.sub_title.font.weight = Some(v);
-        }
-        if let Some(v) = get_margin_from_value(&value, "sub_title_margin") {
-            chart.sub_title.margin = Some(v);
-        }
-        if let Some(v) = get_align_from_value(&value, "sub_title_align") {
-            chart.sub_title.align = v;
-        }
-        if let Some(v) = get_f32_from_value(&value, "sub_title_height") {
-            chart.sub_title.height = v;
-        }
+        apply_title_json(&value, "title", &mut chart.title);
+        apply_title_json(&value, "sub_title", &mut chart.sub_title);
 
         if let Some(texts) = get_texts_from_value(&value, "texts") {
             chart.texts = texts;
@@ -211,37 +191,53 @@ impl MermaidChart {
         };
         check_theme_name(&effective_theme)?;
 
-        match prep.kind {
+        let mut effective_chart = self.clone();
+        if !self.has_custom_font_family()
+            && let Some(ref ff) = prep.init_config.font_family
+        {
+            effective_chart.base.font_family = ff.clone();
+        }
+        let chart_ref = &effective_chart;
+
+        let (svg, w, h) = match prep.kind {
             DiagramKind::Flowchart(dir) => flowchart::render(
-                self,
+                chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
                 dir,
+                &prep.init_config,
                 &prep.lines,
             ),
-            DiagramKind::Sequence => {
-                sequence::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
-            }
+            DiagramKind::Sequence => sequence::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.init_config,
+                &prep.lines,
+            ),
             DiagramKind::State => {
-                state::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
+                state::render(chart_ref, &effective_theme, prep.title.as_deref(), &prep.lines)
             }
             DiagramKind::Class => {
-                class::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
+                class::render(chart_ref, &effective_theme, prep.title.as_deref(), &prep.lines)
             }
             DiagramKind::Er => {
-                er::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
+                er::render(chart_ref, &effective_theme, prep.title.as_deref(), &prep.lines)
             }
             DiagramKind::Mindmap => {
-                mindmap::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
+                mindmap::render(chart_ref, &effective_theme, prep.title.as_deref(), &prep.lines)
             }
             DiagramKind::Quadrant => {
-                quadrant::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
+                quadrant::render(chart_ref, &effective_theme, prep.title.as_deref(), &prep.lines)
             }
-            DiagramKind::Radar => {
-                adapters::radar::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
-            }
+            DiagramKind::Radar => adapters::radar::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
             DiagramKind::Treemap => adapters::treemap::render(
-                self,
+                chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
                 &prep.lines,
@@ -250,30 +246,43 @@ impl MermaidChart {
                 show_data,
                 inline_title,
             } => adapters::pie::render(
-                self,
+                chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
                 show_data,
                 inline_title.as_deref(),
                 &prep.lines,
             ),
-            DiagramKind::Gantt => {
-                adapters::gantt::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
-            }
-            DiagramKind::Sankey => {
-                adapters::sankey::render(self, &effective_theme, prep.title.as_deref(), &prep.lines)
-            }
+            DiagramKind::Gantt => adapters::gantt::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::Sankey => adapters::sankey::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
             DiagramKind::XyChart { horizontal } => adapters::xychart::render(
-                self,
+                chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
                 horizontal,
+                prep.init_config.xychart_show_legend,
                 &prep.lines,
             ),
-        }
+        }?;
+        let svg = inject_svg_accessibility(
+            svg,
+            prep.acc_title.as_deref(),
+            prep.acc_descr.as_deref(),
+        );
+        Ok((svg, w, h))
     }
 
-    pub(crate) fn has_custom_background(&self, theme: &Theme) -> bool {
+    pub(crate) fn has_custom_background(&self) -> bool {
         if self.explicit_background {
             return true;
         }
@@ -284,8 +293,19 @@ impl MermaidChart {
             .as_deref()
             .map(get_theme)
             .unwrap_or_else(|| get_theme(&get_default_theme_name()));
-        let _ = theme;
         self.base.background_color != orig_theme.background_color
+    }
+
+    pub(crate) fn has_custom_font_family(&self) -> bool {
+        if self.explicit_font_family {
+            return true;
+        }
+        let orig_theme = self
+            .theme_name
+            .as_deref()
+            .map(get_theme)
+            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        !self.base.font_family.is_empty() && self.base.font_family != orig_theme.font_family
     }
 
     pub(crate) fn resolved_font_family(&self, theme: &Theme) -> String {
@@ -297,6 +317,215 @@ impl MermaidChart {
             DEFAULT_FONT_FAMILY.to_string()
         }
     }
+}
+
+/// Parsed `click` hyperlink attached to a diagram node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClickLink {
+    pub(crate) href: String,
+    pub(crate) tooltip: Option<String>,
+    pub(crate) target: Option<String>,
+}
+
+/// Returns `true` if `url` uses an allowed protocol (`http://`, `https://`,
+/// `mailto:`) or is a relative URL without an explicit scheme. Rejects
+/// `javascript:`, `data:`, `vbscript:`, control characters, etc.
+pub(crate) fn is_safe_link_url(url: &str) -> bool {
+    let s = url.trim();
+    if s.is_empty() || s.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+    {
+        return true;
+    }
+    if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with('#') {
+        return true;
+    }
+    // Any `:` before the first `/`, `?`, or `#` denotes a URL scheme.
+    let prefix = s.split(['/', '?', '#']).next().unwrap_or(s);
+    !prefix.contains(':')
+}
+
+/// Tokenizes a `click` directive argument list into `(is_quoted, value)` tokens.
+fn tokenize_click_args(mut s: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    while !s.is_empty() {
+        s = s.trim_start();
+        if s.is_empty() {
+            break;
+        }
+        let bytes = s.as_bytes();
+        if bytes[0] == b'"' || bytes[0] == b'\'' {
+            let quote = bytes[0];
+            let mut val = String::new();
+            let mut i = 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    let ch = s[i + 1..].chars().next().unwrap();
+                    val.push(ch);
+                    i += 1 + ch.len_utf8();
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                let ch = s[i..].chars().next().unwrap();
+                val.push(ch);
+                i += ch.len_utf8();
+            }
+            out.push((true, val));
+            s = &s[i..];
+        } else {
+            let end = s.find(char::is_whitespace).unwrap_or(s.len());
+            out.push((false, s[..end].to_string()));
+            s = &s[end..];
+        }
+    }
+    out
+}
+
+/// Parses a `click <id> [href] "<url>" ["<tooltip>"] [_blank|_self|_parent|_top]`
+/// directive (pass the substring after `click ` or `link `).
+/// Returns `None` for JS callback syntax (e.g. `click A callback`).
+pub(crate) fn parse_click_link(rest: &str) -> Option<(String, ClickLink)> {
+    let tokens = tokenize_click_args(rest);
+    if tokens.len() < 2 {
+        return None;
+    }
+    let id = tokens[0].1.clone();
+    let mut idx = 1usize;
+    let url = if !tokens[idx].0 && tokens[idx].1.eq_ignore_ascii_case("href") {
+        idx += 1;
+        let tok = tokens.get(idx)?;
+        idx += 1;
+        tok.1.clone()
+    } else if tokens[idx].0 {
+        let u = tokens[idx].1.clone();
+        idx += 1;
+        u
+    } else {
+        // JS callback form (`click A callback` / `click A call fn()`) — safely ignored.
+        return None;
+    };
+
+    let mut tooltip = None;
+    let mut target = None;
+    for (quoted, val) in &tokens[idx..] {
+        if *quoted {
+            if tooltip.is_none() && !val.is_empty() {
+                tooltip = Some(val.clone());
+            }
+        } else if matches!(val.as_str(), "_blank" | "_self" | "_parent" | "_top") {
+            target = Some(val.clone());
+        }
+    }
+
+    Some((
+        id,
+        ClickLink {
+            href: url,
+            tooltip,
+            target,
+        },
+    ))
+}
+
+/// Opens an SVG `<a>` link on `canvas` if `chart.allow_links` is true and
+/// `link` has an allowlisted URL. Returns `true` when `push_link_close` must
+/// be called after drawing the node.
+pub(crate) fn maybe_open_link(
+    canvas: &mut Canvas,
+    chart: &MermaidChart,
+    link: Option<&ClickLink>,
+) -> bool {
+    if !chart.allow_links {
+        return false;
+    }
+    let Some(link) = link else {
+        return false;
+    };
+    if !is_safe_link_url(&link.href) {
+        return false;
+    }
+    canvas.push_link_open(link.href.clone(), link.target.clone(), link.tooltip.clone());
+    true
+}
+
+fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn inject_svg_accessibility(
+    svg: String,
+    acc_title: Option<&str>,
+    acc_descr: Option<&str>,
+) -> String {
+    let title = acc_title.filter(|s| !s.is_empty());
+    let descr = acc_descr.filter(|s| !s.is_empty());
+    if title.is_none() && descr.is_none() {
+        return svg;
+    }
+    let Some(svg_start) = svg.find("<svg") else {
+        return svg;
+    };
+    let Some(rel_end) = svg[svg_start..].find('>') else {
+        return svg;
+    };
+    let tag_end = svg_start + rel_end;
+
+    let mut attrs = String::from(" role=\"img\"");
+    if title.is_some() {
+        attrs.push_str(" aria-labelledby=\"mermaid-title\"");
+    }
+    if descr.is_some() {
+        attrs.push_str(" aria-describedby=\"mermaid-desc\"");
+    }
+
+    let mut children = String::new();
+    if let Some(t) = title {
+        children.push_str("<title id=\"mermaid-title\">");
+        children.push_str(&escape_xml_text(t));
+        children.push_str("</title>");
+    }
+    if let Some(d) = descr {
+        children.push_str("<desc id=\"mermaid-desc\">");
+        children.push_str(&escape_xml_text(d));
+        children.push_str("</desc>");
+    }
+
+    let mut out = String::with_capacity(svg.len() + attrs.len() + children.len());
+    out.push_str(&svg[..tag_end]);
+    out.push_str(&attrs);
+    out.push('>');
+    out.push_str(&children);
+    out.push_str(&svg[tag_end + 1..]);
+    out
+}
+
+/// Validates a Mermaid diagram source string without returning the SVG output.
+///
+/// Runs preprocessing, syntax parsing, and semantic checks (such as cycle
+/// detection in Sankey diagrams or all-zero Pie charts) for all 13 supported
+/// diagram types, returning a line-numbered [`Error::Mermaid`] on failure.
+#[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
+pub fn mermaid_validate(source: &str) -> Result<()> {
+    MermaidChart::new(source).render().map(|_| ())
 }
 
 /// Renders a Mermaid diagram source string directly to SVG using the default theme.
@@ -312,6 +541,90 @@ pub fn mermaid_to_svg_with_theme(source: &str, theme: &str) -> Result<String> {
     MermaidChart::new_with_theme(source, theme).svg()
 }
 
+fn apply_title_json(value: &serde_json::Value, prefix: &str, target: &mut TitleConfig) {
+    if let Some(t) = get_string_from_value(value, &format!("{prefix}_text")) {
+        target.text = t;
+    }
+    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_font_size")) {
+        target.font.size = v;
+    }
+    if let Some(v) = get_color_from_value(value, &format!("{prefix}_font_color")) {
+        target.font.color = v;
+    }
+    if let Some(v) = get_string_from_value(value, &format!("{prefix}_font_weight")) {
+        target.font.weight = Some(v);
+    }
+    if let Some(v) = get_margin_from_value(value, &format!("{prefix}_margin")) {
+        target.margin = Some(v);
+    }
+    if let Some(v) = get_align_from_value(value, &format!("{prefix}_align")) {
+        target.align = v;
+    }
+    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_height")) {
+        target.height = v;
+    }
+}
+
+fn title_row_height(cfg: &TitleConfig, theme_cfg: &TitleConfig, min_height: f32) -> f32 {
+    if cfg.height > 0.0 {
+        cfg.height
+    } else {
+        theme_cfg.height.max(min_height)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_title_row(
+    canvas: &mut Canvas,
+    text: &str,
+    cfg: &TitleConfig,
+    theme_cfg: &TitleConfig,
+    min_height: f32,
+    font_family: &str,
+    margin_left: f32,
+    inner_w: f32,
+    cursor_y: f32,
+) -> f32 {
+    let m = cfg.margin.unwrap_or_default();
+    let size = if cfg.font.size > 0.0 {
+        cfg.font.size
+    } else {
+        theme_cfg.font.size
+    };
+    let color = if !cfg.font.color.is_zero() {
+        cfg.font.color
+    } else {
+        theme_cfg.font.color
+    };
+    let weight = cfg
+        .font
+        .weight
+        .clone()
+        .or_else(|| theme_cfg.font.weight.clone());
+    let row_h = title_row_height(cfg, theme_cfg, min_height);
+    let clipped = text_ellipsis(font_family, size, text, (inner_w - m.left - m.right).max(20.0));
+    let text_w = measure_text_width_family(font_family, size, &clipped)
+        .map(|b| b.width())
+        .unwrap_or_default();
+    let align_x = match cfg.align {
+        Align::Center => (inner_w - text_w) * 0.5,
+        Align::Right => (inner_w - text_w).max(0.0),
+        Align::Left => 0.0,
+    };
+    canvas.text_unmeasured(Text {
+        text: clipped,
+        font_family: Some(font_family.to_string()),
+        font_size: Some(size),
+        font_color: Some(color),
+        font_weight: weight,
+        x: Some(margin_left + m.left + align_x),
+        y: Some(cursor_y + m.top + row_h * 0.5),
+        dominant_baseline: Some("central".to_string()),
+        ..Default::default()
+    });
+    cursor_y + m.top + row_h + m.bottom
+}
+
 pub(crate) fn compute_header_height(
     chart: &MermaidChart,
     title_text: Option<&str>,
@@ -322,21 +635,11 @@ pub(crate) fn compute_header_height(
         && !t.is_empty()
     {
         let m = chart.base.title.margin.unwrap_or_default();
-        let row_h = if chart.base.title.height > 0.0 {
-            chart.base.title.height
-        } else {
-            theme.title.height.max(30.0)
-        };
-        h += m.top + row_h + m.bottom;
+        h += m.top + title_row_height(&chart.base.title, &theme.title, 30.0) + m.bottom;
     }
     if !chart.base.sub_title.text.is_empty() {
         let m = chart.base.sub_title.margin.unwrap_or_default();
-        let row_h = if chart.base.sub_title.height > 0.0 {
-            chart.base.sub_title.height
-        } else {
-            theme.sub_title.height.max(20.0)
-        };
-        h += m.top + row_h + m.bottom;
+        h += m.top + title_row_height(&chart.base.sub_title, &theme.sub_title, 20.0) + m.bottom;
     }
     h
 }
@@ -352,107 +655,34 @@ pub(crate) fn draw_header(
     let inner_w = (content_w - chart.base.margin.left - chart.base.margin.right).max(40.0);
     let mut cursor_y = chart.base.margin.top;
 
-    let place_x = |align: &super::common::Align, text: &str, size: f32| -> f32 {
-        let w = measure_text_width_family(&font_family, size, text)
-            .map(|b| b.width())
-            .unwrap_or_default();
-        match align {
-            super::common::Align::Center => (inner_w - w) * 0.5,
-            super::common::Align::Right => (inner_w - w).max(0.0),
-            super::common::Align::Left => 0.0,
-        }
-    };
-
     if let Some(t) = title_text
         && !t.is_empty()
     {
-        let m = chart.base.title.margin.unwrap_or_default();
-        let size = if chart.base.title.font.size > 0.0 {
-            chart.base.title.font.size
-        } else {
-            theme.title.font.size
-        };
-        let color = if !chart.base.title.font.color.is_zero() {
-            chart.base.title.font.color
-        } else {
-            theme.title.font.color
-        };
-        let weight = chart
-            .base
-            .title
-            .font
-            .weight
-            .clone()
-            .or_else(|| theme.title.font.weight.clone());
-        let row_h = if chart.base.title.height > 0.0 {
-            chart.base.title.height
-        } else {
-            theme.title.height.max(30.0)
-        };
-        let clipped = text_ellipsis(
-            &font_family,
-            size,
+        cursor_y = draw_title_row(
+            canvas,
             t,
-            (inner_w - m.left - m.right).max(20.0),
+            &chart.base.title,
+            &theme.title,
+            30.0,
+            &font_family,
+            chart.base.margin.left,
+            inner_w,
+            cursor_y,
         );
-        let x = chart.base.margin.left + m.left + place_x(&chart.base.title.align, &clipped, size);
-        canvas.text_unmeasured(Text {
-            text: clipped,
-            font_family: Some(font_family.clone()),
-            font_size: Some(size),
-            font_color: Some(color),
-            font_weight: weight,
-            x: Some(x),
-            y: Some(cursor_y + m.top + row_h * 0.5),
-            dominant_baseline: Some("central".to_string()),
-            ..Default::default()
-        });
-        cursor_y += m.top + row_h + m.bottom;
     }
 
     if !chart.base.sub_title.text.is_empty() {
-        let m = chart.base.sub_title.margin.unwrap_or_default();
-        let size = if chart.base.sub_title.font.size > 0.0 {
-            chart.base.sub_title.font.size
-        } else {
-            theme.sub_title.font.size
-        };
-        let color = if !chart.base.sub_title.font.color.is_zero() {
-            chart.base.sub_title.font.color
-        } else {
-            theme.sub_title.font.color
-        };
-        let weight = chart
-            .base
-            .sub_title
-            .font
-            .weight
-            .clone()
-            .or_else(|| theme.sub_title.font.weight.clone());
-        let row_h = if chart.base.sub_title.height > 0.0 {
-            chart.base.sub_title.height
-        } else {
-            theme.sub_title.height.max(20.0)
-        };
-        let clipped = text_ellipsis(
-            &font_family,
-            size,
+        draw_title_row(
+            canvas,
             &chart.base.sub_title.text,
-            (inner_w - m.left - m.right).max(20.0),
+            &chart.base.sub_title,
+            &theme.sub_title,
+            20.0,
+            &font_family,
+            chart.base.margin.left,
+            inner_w,
+            cursor_y,
         );
-        let x =
-            chart.base.margin.left + m.left + place_x(&chart.base.sub_title.align, &clipped, size);
-        canvas.text_unmeasured(Text {
-            text: clipped,
-            font_family: Some(font_family),
-            font_size: Some(size),
-            font_color: Some(color),
-            font_weight: weight,
-            x: Some(x),
-            y: Some(cursor_y + m.top + row_h * 0.5),
-            dominant_baseline: Some("central".to_string()),
-            ..Default::default()
-        });
     }
 }
 

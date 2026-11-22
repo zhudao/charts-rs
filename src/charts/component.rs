@@ -37,6 +37,7 @@ static ATTR_WIDTH: &str = "width";
 static ATTR_FONT_FAMILY: &str = "font-family";
 static ATTR_FONT_SIZE: &str = "font-size";
 static ATTR_FONT_WEIGHT: &str = "font-weight";
+static ATTR_FONT_STYLE: &str = "font-style";
 static ATTR_TRANSFORM: &str = "transform";
 static ATTR_DOMINANT_BASELINE: &str = "dominant-baseline";
 static ATTR_TEXT_ANCHOR: &str = "text-anchor";
@@ -482,6 +483,44 @@ pub enum Component {
     /// An arbitrary SVG path element (used by Mermaid diagrams).
     #[cfg(feature = "mermaid")]
     RawPath(RawPath),
+    /// Opens an SVG `<a href="...">` hyperlink wrapper (used by Mermaid `click` links).
+    #[cfg(feature = "mermaid")]
+    LinkOpen {
+        /// Target URL (already validated by the Mermaid allowlist).
+        href: String,
+        /// Optional SVG link target (`_blank`, `_self`, `_parent`, `_top`).
+        target: Option<String>,
+        /// Optional tooltip emitted as `<title>...</title>`.
+        tooltip: Option<String>,
+    },
+    /// Closes an SVG `</a>` hyperlink wrapper.
+    #[cfg(feature = "mermaid")]
+    LinkClose,
+}
+
+#[cfg(feature = "mermaid")]
+pub(crate) fn write_link_open_svg(
+    out: &mut String,
+    href: &str,
+    target: Option<&str>,
+    tooltip: Option<&str>,
+) {
+    out.push_str("<a href=\"");
+    let _ = push_escaped_attr(out, href);
+    out.push('"');
+    if let Some(t) = target {
+        out.push_str(" target=\"");
+        let _ = push_escaped_attr(out, t);
+        out.push('"');
+    }
+    out.push('>');
+    if let Some(tip) = tooltip
+        && !tip.is_empty()
+    {
+        out.push_str("<title>");
+        let _ = push_escaped_attr(out, tip);
+        out.push_str("</title>");
+    }
 }
 
 /// An arbitrary SVG path element (used internally by Mermaid diagrams).
@@ -1040,6 +1079,17 @@ impl Bubble {
     }
 }
 
+/// An inline styled text run inside a [`Text`] element, rendered as `<tspan>`.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct TextSpan {
+    /// Text content of this run.
+    pub text: String,
+    /// Emit `font-weight="bold"` on this `<tspan>`.
+    pub bold: bool,
+    /// Emit `font-style="italic"` on this `<tspan>`.
+    pub italic: bool,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 /// A text element.
 pub struct Text {
@@ -1063,6 +1113,8 @@ pub struct Text {
     pub dy: Option<f32>,
     /// Font weight, e.g. `"bold"`.
     pub font_weight: Option<String>,
+    /// Font style, e.g. `"italic"`.
+    pub font_style: Option<String>,
     /// SVG transform attribute.
     pub transform: Option<String>,
     /// SVG dominant-baseline attribute.
@@ -1073,6 +1125,9 @@ pub struct Text {
     pub alignment_baseline: Option<String>,
     /// CSS class attribute of the SVG element.
     pub class: Option<String>,
+    /// Optional inline styled spans; when non-empty, rendered as `<tspan>`
+    /// children instead of `text`.
+    pub spans: Vec<TextSpan>,
 }
 
 impl Text {
@@ -1083,7 +1138,7 @@ impl Text {
         out
     }
     pub(crate) fn write_svg(&self, out: &mut String) {
-        if self.text.is_empty() {
+        if self.spans.is_empty() && self.text.is_empty() {
             return;
         }
         let mut w = TagWriter::open(out, TAG_TEXT);
@@ -1093,6 +1148,7 @@ impl Text {
             .opt_float(ATTR_DX, self.dx)
             .opt_float(ATTR_DY, self.dy)
             .opt_text(ATTR_FONT_WEIGHT, self.font_weight.as_ref())
+            .opt_text(ATTR_FONT_STYLE, self.font_style.as_ref())
             .opt_text(ATTR_TRANSFORM, self.transform.as_ref())
             .opt_text(ATTR_DOMINANT_BASELINE, self.dominant_baseline.as_ref())
             .opt_text(ATTR_TEXT_ANCHOR, self.text_anchor.as_ref())
@@ -1100,7 +1156,31 @@ impl Text {
             .opt_text(ATTR_FONT_FAMILY, self.font_family.as_ref())
             .color(ATTR_FILL, ATTR_FILL_OPACITY, self.font_color)
             .opt_text(ATTR_CLASS, self.class.as_ref());
-        w.close_with(&encode_text(&self.text));
+        if self.spans.is_empty() {
+            w.close_with(&encode_text(&self.text));
+        } else {
+            let mut inner = String::new();
+            for span in &self.spans {
+                if span.text.is_empty() {
+                    continue;
+                }
+                if !span.bold && !span.italic {
+                    inner.push_str(&encode_text(&span.text));
+                } else {
+                    inner.push_str("<tspan");
+                    if span.bold {
+                        inner.push_str(" font-weight=\"bold\"");
+                    }
+                    if span.italic {
+                        inner.push_str(" font-style=\"italic\"");
+                    }
+                    inner.push('>');
+                    inner.push_str(&encode_text(&span.text));
+                    inner.push_str("</tspan>");
+                }
+            }
+            w.close_with(&inner);
+        }
     }
 }
 

@@ -20,7 +20,7 @@ use super::super::error::{Error, Result};
 use super::super::font::measure_text_width_family;
 use super::super::theme::get_theme;
 use super::super::util::Point;
-use super::MermaidChart;
+use super::{ClickLink, MermaidChart, maybe_open_link, parse_click_link};
 use super::draw::{
     EdgeMarker, build_smooth_edge_path, clip_point_to_rect, draw_cardinality_label,
     draw_edge_label, draw_edge_marker, draw_note_box,
@@ -92,6 +92,7 @@ struct ParsedClassDiagram {
     namespaces: Vec<ClassNamespace>,
     namespace_map: HashMap<String, usize>,
     class_defs: HashMap<String, StyleProps>,
+    links: HashMap<String, ClickLink>,
 }
 
 /// Converts balanced Mermaid `~T~` generic syntax into `<T>` while leaving
@@ -185,6 +186,7 @@ impl ParsedClassDiagram {
             namespaces: Vec::new(),
             namespace_map: HashMap::new(),
             class_defs: HashMap::new(),
+            links: HashMap::new(),
         }
     }
 
@@ -482,11 +484,16 @@ fn parse_class_diagram(lines: &[SourceLine]) -> Result<ParsedClassDiagram> {
             }
             continue;
         }
-        if trimmed.starts_with("accTitle")
-            || trimmed.starts_with("link ")
-            || trimmed.starts_with("click ")
-            || trimmed.starts_with("callback ")
+        if let Some(rest) = trimmed
+            .strip_prefix("click ")
+            .or_else(|| trimmed.strip_prefix("link "))
         {
+            if let Some((id, link)) = parse_click_link(rest) {
+                cd.links.insert(id, link);
+            }
+            continue;
+        }
+        if trimmed.starts_with("accTitle") || trimmed.starts_with("callback ") {
             continue;
         }
         if trimmed.starts_with("accDescr") {
@@ -789,7 +796,7 @@ pub(crate) fn render(
 
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);
@@ -946,6 +953,7 @@ pub(crate) fn render(
     let layout = sugiyama::layout(&LayeredGraph {
         direction: cd.direction,
         rank_sep_extra: 32.0,
+        node_sep_extra: 0.0,
         nodes: layout_nodes,
         edges: layout_edges,
         subgraphs: layout_subgraphs,
@@ -1055,7 +1063,9 @@ pub(crate) fn render(
         }
     }
 
-    // 3. UML relationships.
+    // 3. UML relationships (pass 1: paths & markers; pass 2: cardinality & edge labels).
+    let mut deferred_cards: Vec<(Point, (f32, f32), &str)> = Vec::new();
+    let mut deferred_labels: Vec<(Point, FormattedText)> = Vec::new();
     for (rel_idx, r) in cd.relations.iter().enumerate() {
         let routed = &layout.edges[rel_idx];
         if routed.waypoints.len() < 2 {
@@ -1107,41 +1117,38 @@ pub(crate) fn render(
             1.7,
         );
         if let Some(ref cl) = r.card_left {
-            draw_cardinality_label(
-                &mut cc,
-                pts[0],
-                (-start_dir.0, -start_dir.1),
-                cl,
-                &palette,
-                palette.text_color,
-                &font_family,
-                card_font_size,
-            );
+            deferred_cards.push((pts[0], (-start_dir.0, -start_dir.1), cl.as_str()));
         }
         if let Some(ref cr) = r.card_right {
-            draw_cardinality_label(
-                &mut cc,
-                *pts.last().unwrap(),
-                end_dir,
-                cr,
-                &palette,
-                palette.text_color,
-                &font_family,
-                card_font_size,
-            );
+            deferred_cards.push((*pts.last().unwrap(), end_dir, cr.as_str()));
         }
         if let Some(ref lbl) = r.label {
             let ft = format_and_measure(lbl, &font_family, edge_font_size);
-            draw_edge_label(
-                &mut cc,
-                mid,
-                &ft,
-                &palette,
-                palette.text_color,
-                &font_family,
-                edge_font_size,
-            );
+            deferred_labels.push((mid, ft));
         }
+    }
+    for (pt, dir, card) in deferred_cards {
+        draw_cardinality_label(
+            &mut cc,
+            pt,
+            dir,
+            card,
+            &palette,
+            palette.text_color,
+            &font_family,
+            card_font_size,
+        );
+    }
+    for (mid, ft) in deferred_labels {
+        draw_edge_label(
+            &mut cc,
+            mid,
+            &ft,
+            &palette,
+            palette.text_color,
+            &font_family,
+            edge_font_size,
+        );
     }
 
     // 4. Class boxes and Note cards.
@@ -1175,6 +1182,7 @@ pub(crate) fn render(
 
         let x = pos.cx - m.w * 0.5;
         let y = pos.cy - m.h * 0.5;
+        let linked = maybe_open_link(&mut cc, chart, cd.links.get(&n.id));
 
         // Card body fill.
         cc.rect(Rect {
@@ -1257,33 +1265,44 @@ pub(crate) fn render(
                 for (i, member) in members.iter().enumerate() {
                     let cy = top_y + 5.0 + (i as f32 + 0.5) * row_h;
                     let ft = format_and_measure(&member.text, &font_family, member_font_size);
-                    let col = if member.is_abstract {
-                        mix_color(text_color, palette.accent, 0.38)
-                    } else {
-                        text_color
-                    };
-                    draw_multiline_text(
+                    super::text::draw_multiline_text_styled(
                         cc,
                         x + pad_x,
                         cy,
                         &ft,
                         &font_family,
                         member_font_size,
-                        col,
+                        text_color,
                         "start",
                         false,
+                        member.is_abstract,
                     );
-                    if member.is_static && ft.width > 0.0 {
-                        let uy = cy + member_font_size * 0.48;
-                        cc.line(Line {
-                            color: Some(col),
-                            stroke_width: 1.0,
-                            left: x + pad_x,
-                            top: uy,
-                            right: x + pad_x + (ft.width * 0.96).max(0.0),
-                            bottom: uy,
-                            ..Default::default()
-                        });
+                    if member.is_static {
+                        let measured_w = ft
+                            .lines
+                            .first()
+                            .and_then(|l| {
+                                super::super::font::measure_text_width_family(
+                                    &font_family,
+                                    member_font_size,
+                                    &l.text,
+                                )
+                                .ok()
+                                .map(|b| b.width())
+                            })
+                            .unwrap_or(ft.width);
+                        if measured_w > 0.0 {
+                            let uy = cy + member_font_size * 0.48;
+                            cc.line(Line {
+                                color: Some(text_color),
+                                stroke_width: 1.0,
+                                left: x + pad_x,
+                                top: uy,
+                                right: x + pad_x + measured_w,
+                                bottom: uy,
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
             };
@@ -1329,6 +1348,9 @@ pub(crate) fn render(
             stroke_dash_array: eff_style.stroke_dasharray,
             ..Default::default()
         });
+        if linked {
+            cc.push_link_close();
+        }
     }
 
     let svg = canvas.svg()?;

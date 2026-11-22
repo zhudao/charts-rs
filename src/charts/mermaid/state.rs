@@ -19,7 +19,7 @@ use super::super::component::{Circle, Line, Rect};
 use super::super::error::{Error, Result};
 use super::super::theme::get_theme;
 use super::super::util::Point;
-use super::MermaidChart;
+use super::{ClickLink, MermaidChart, maybe_open_link, parse_click_link};
 use super::draw::{
     EdgeMarker, NodeShape, build_smooth_edge_path, clip_point_to_rect, clip_point_to_shape,
     draw_edge_label, draw_edge_marker, draw_node, draw_note_box,
@@ -100,6 +100,7 @@ struct ParsedStateDiagram {
     class_defs: HashMap<String, StyleProps>,
     region_starts: HashMap<Option<usize>, usize>,
     region_ends: HashMap<Option<usize>, usize>,
+    links: HashMap<String, ClickLink>,
 }
 
 impl ParsedStateDiagram {
@@ -114,6 +115,7 @@ impl ParsedStateDiagram {
             class_defs: HashMap::new(),
             region_starts: HashMap::new(),
             region_ends: HashMap::new(),
+            links: HashMap::new(),
         }
     }
 
@@ -430,7 +432,13 @@ fn parse_state_diagram(lines: &[SourceLine]) -> Result<ParsedStateDiagram> {
             }
             continue;
         }
-        if trimmed.starts_with("accTitle") || trimmed.starts_with("click ") {
+        if let Some(rest) = trimmed.strip_prefix("click ") {
+            if let Some((id, link)) = parse_click_link(rest) {
+                st.links.insert(id, link);
+            }
+            continue;
+        }
+        if trimmed.starts_with("accTitle") {
             continue;
         }
         if trimmed.starts_with("accDescr") {
@@ -826,7 +834,7 @@ pub(crate) fn render(
 
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);
@@ -1027,6 +1035,7 @@ pub(crate) fn render(
     let layout = sugiyama::layout(&LayeredGraph {
         direction: st.direction,
         rank_sep_extra: 0.0,
+        node_sep_extra: 0.0,
         nodes: layout_nodes,
         edges: layout_edges,
         subgraphs: layout_subgraphs,
@@ -1206,7 +1215,8 @@ pub(crate) fn render(
         }
     }
 
-    // 3. Transitions.
+    // 3. Transitions (pass 1: paths & markers; pass 2: labels).
+    let mut deferred_edge_labels: Vec<(Point, FormattedText)> = Vec::new();
     for (edge_idx, e) in st.edges.iter().enumerate() {
         let routed = &layout.edges[edge_layout_slot[edge_idx]];
         if routed.waypoints.len() < 2 {
@@ -1289,16 +1299,19 @@ pub(crate) fn render(
             && !lbl.is_empty()
         {
             let ft = format_and_measure(lbl, &font_family, edge_font_size);
-            draw_edge_label(
-                &mut cc,
-                mid,
-                &ft,
-                &palette,
-                palette.text_color,
-                &font_family,
-                edge_font_size,
-            );
+            deferred_edge_labels.push((mid, ft));
         }
+    }
+    for (mid, ft) in deferred_edge_labels {
+        draw_edge_label(
+            &mut cc,
+            mid,
+            &ft,
+            &palette,
+            palette.text_color,
+            &font_family,
+            edge_font_size,
+        );
     }
 
     // 4. State nodes, pseudo-states, and note cards.
@@ -1314,6 +1327,7 @@ pub(crate) fn render(
         let stroke_w = eff_style.stroke_width.unwrap_or(1.6);
         let text_color = eff_style.color.unwrap_or(palette.text_color);
 
+        let linked = maybe_open_link(&mut cc, chart, st.links.get(&n.id));
         match n.kind {
             StateKind::Start => {
                 cc.circle(Circle {
@@ -1474,6 +1488,9 @@ pub(crate) fn render(
                     );
                 }
             }
+        }
+        if linked {
+            cc.push_link_close();
         }
     }
 

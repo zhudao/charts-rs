@@ -21,7 +21,7 @@ use super::super::error::{Error, Result};
 use super::super::theme::get_theme;
 use super::super::util::{Point, format_float};
 use super::MermaidChart;
-use super::preprocess::SourceLine;
+use super::preprocess::{MermaidInitConfig, SourceLine};
 use super::style::{MermaidPalette, mix_color, parse_css_color};
 use super::text::{FormattedText, draw_multiline_text, format_and_measure};
 
@@ -47,6 +47,7 @@ struct SeqParticipant {
     label: String,
     kind: ParticipantKind,
     box_idx: Option<usize>,
+    created: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +122,7 @@ enum SeqEvent {
     },
     Activate(usize),
     Deactivate(usize),
+    Create(usize),
     Destroy(usize),
     BlockStart {
         kind: BlockKind,
@@ -180,6 +182,7 @@ impl ParsedSequence {
             label: label.unwrap_or(id).to_string(),
             kind: kind.unwrap_or(ParticipantKind::Participant),
             box_idx,
+            created: false,
         });
         if let Some(b_idx) = box_idx
             && !self.boxes[b_idx].members.contains(&idx)
@@ -429,36 +432,44 @@ fn parse_sequence(lines: &[SourceLine]) -> Result<ParsedSequence> {
         }
 
         // `create participant A as Alice` / `create actor U`
-        let decl_text = if let Some(rest) = text.strip_prefix("create")
+        let (is_create, decl_text) = if let Some(rest) = text.strip_prefix("create")
             && rest.starts_with(char::is_whitespace)
         {
-            rest.trim()
+            (true, rest.trim())
         } else {
-            text
+            (false, text)
         };
 
         if let Some(rest) = decl_text.strip_prefix("participant")
             && rest.starts_with(char::is_whitespace)
         {
             let (id, label) = parse_participant_decl(rest, sl.line_no)?;
-            seq.ensure_participant(
+            let idx = seq.ensure_participant(
                 &id,
                 label.as_deref(),
                 Some(ParticipantKind::Participant),
                 current_box,
             );
+            if is_create {
+                seq.participants[idx].created = true;
+                seq.events.push(SeqEvent::Create(idx));
+            }
             continue;
         }
         if let Some(rest) = decl_text.strip_prefix("actor")
             && rest.starts_with(char::is_whitespace)
         {
             let (id, label) = parse_participant_decl(rest, sl.line_no)?;
-            seq.ensure_participant(
+            let idx = seq.ensure_participant(
                 &id,
                 label.as_deref(),
                 Some(ParticipantKind::Actor),
                 current_box,
             );
+            if is_create {
+                seq.participants[idx].created = true;
+                seq.events.push(SeqEvent::Create(idx));
+            }
             continue;
         }
 
@@ -668,6 +679,8 @@ struct LaidOutBlock {
     depth: usize,
     left: f32,
     right: f32,
+    min_x: f32,
+    max_x: f32,
     top: f32,
     bottom: f32,
     dividers: Vec<(f32, String)>,
@@ -680,6 +693,7 @@ enum PositionedEvent {
         arrow: ArrowSpec,
         y: f32,
         text: FormattedText,
+        created_target: Option<usize>,
     },
     Note {
         pos: NotePos,
@@ -854,9 +868,14 @@ pub(crate) fn render(
     chart: &MermaidChart,
     theme_name: &str,
     fm_title: Option<&str>,
+    init_cfg: &MermaidInitConfig,
     lines: &[SourceLine],
 ) -> Result<(String, f32, f32)> {
-    let seq = parse_sequence(lines)?;
+    let mut seq = parse_sequence(lines)?;
+    if init_cfg.sequence_show_numbers == Some(true) {
+        seq.autonumber = true;
+    }
+    let mirror_actors = init_cfg.sequence_mirror_actors.unwrap_or(true);
     if seq.participants.is_empty() {
         return Err(Error::Mermaid {
             line: lines.first().map(|l| l.line_no),
@@ -866,13 +885,19 @@ pub(crate) fn render(
 
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);
-    let font_size = 13.5_f32;
-    let msg_font_size = 12.5_f32;
-    let note_font_size = 12.0_f32;
+    let font_size = init_cfg.font_size.unwrap_or(13.5_f32);
+    let msg_font_size = init_cfg
+        .font_size
+        .map(|s| (s - 1.0).max(8.0))
+        .unwrap_or(12.5_f32);
+    let note_font_size = init_cfg
+        .font_size
+        .map(|s| (s - 1.5).max(8.0))
+        .unwrap_or(12.0_f32);
 
     let n = seq.participants.len();
     let has_actor = seq
@@ -937,7 +962,12 @@ pub(crate) fn render(
                     let lo = (*from).min(*to);
                     let hi = (*from).max(*to);
                     let current: f32 = dists[lo..hi].iter().sum();
-                    let needed = ft.width + 44.0;
+                    let create_extra = if seq.participants[*to].created {
+                        p_widths[*to] * 0.5
+                    } else {
+                        0.0
+                    };
+                    let needed = ft.width + 44.0 + create_extra;
                     if needed > current {
                         let extra = (needed - current) / (hi - lo) as f32;
                         for d in &mut dists[lo..hi] {
@@ -1032,7 +1062,19 @@ pub(crate) fn render(
     let mut active_blocks: Vec<LaidOutBlock> = Vec::new();
     let mut finished_blocks: Vec<LaidOutBlock> = Vec::new();
     let mut positioned_events: Vec<PositionedEvent> = Vec::new();
+    let mut created_box_top: Vec<Option<f32>> = vec![None; n];
+    let mut lifeline_start: Vec<f32> = vec![lifeline_top; n];
     let mut destroyed_y: Vec<Option<f32>> = vec![None; n];
+    let mut pending_create: Option<usize> = None;
+    let mut pending_destroy: Option<usize> = None;
+
+    let participant_h_of = |p_idx: usize| -> f32 {
+        if seq.participants[p_idx].kind == ParticipantKind::Actor {
+            participant_slot_h
+        } else {
+            box_h
+        }
+    };
 
     let start_act = |p: usize, start_y: f32, stacks: &mut Vec<Vec<f32>>| {
         stacks[p].push(start_y);
@@ -1048,6 +1090,13 @@ pub(crate) fn render(
                 });
             }
         };
+
+    let expand_blocks = |blocks: &mut [LaidOutBlock], x_lo: f32, x_hi: f32| {
+        for b in blocks.iter_mut() {
+            b.min_x = b.min_x.min(x_lo);
+            b.max_x = b.max_x.max(x_hi);
+        }
+    };
 
     for (ev, ft_opt) in seq.events.iter().zip(measured_events) {
         match ev {
@@ -1067,6 +1116,8 @@ pub(crate) fn render(
                     depth,
                     left,
                     right,
+                    min_x: f32::INFINITY,
+                    max_x: f32::NEG_INFINITY,
                     top: y,
                     bottom: y,
                     dividers: Vec::new(),
@@ -1087,24 +1138,82 @@ pub(crate) fn render(
                 y += 10.0;
                 if let Some(mut b) = active_blocks.pop() {
                     b.bottom = y;
+                    if b.min_x.is_finite() && b.max_x.is_finite() {
+                        let pad = 18.0;
+                        let mut left = (b.min_x - pad).max(CANVAS_PAD);
+                        let mut right = (b.max_x + pad).min(content_w_inner - CANVAS_PAD);
+                        // Ensure header tab + condition label and divider labels fit inside the frame.
+                        let mut min_label_w = 0.0_f32;
+                        if b.kind != BlockKind::Rect {
+                            let kw_ft =
+                                format_and_measure(b.kind.keyword(), &font_family, 12.0);
+                            let tab_w = (kw_ft.width + 20.0).max(46.0);
+                            let hdr_w = if !b.label.is_empty() {
+                                let lbl = format!("[{}]", b.label);
+                                format_and_measure(&lbl, &font_family, 12.0).width + 24.0
+                            } else {
+                                12.0
+                            };
+                            min_label_w = min_label_w.max(tab_w + hdr_w);
+                            for (_, dlbl) in &b.dividers {
+                                if !dlbl.is_empty() {
+                                    let lbl = format!("[{dlbl}]");
+                                    let dw =
+                                        format_and_measure(&lbl, &font_family, 12.0).width + 32.0;
+                                    min_label_w = min_label_w.max(dw);
+                                }
+                            }
+                        }
+                        if right - left < min_label_w {
+                            right = (left + min_label_w).min(content_w_inner - CANVAS_PAD);
+                            if right - left < min_label_w {
+                                left = (right - min_label_w).max(CANVAS_PAD);
+                            }
+                        }
+                        b.left = left;
+                        b.right = right;
+                        // Propagate outer margin to any enclosing parent fragment.
+                        if let Some(parent) = active_blocks.last_mut() {
+                            parent.min_x = parent.min_x.min(left - BLOCK_INSET_X);
+                            parent.max_x = parent.max_x.max(right + BLOCK_INSET_X);
+                        }
+                    }
                     finished_blocks.push(b);
                 }
                 y += 12.0;
             }
             SeqEvent::Activate(p) => {
+                expand_blocks(&mut active_blocks, col_x[*p] - 12.0, col_x[*p] + 12.0);
                 start_act(*p, y, &mut act_stacks);
             }
             SeqEvent::Deactivate(p) => {
+                expand_blocks(&mut active_blocks, col_x[*p] - 12.0, col_x[*p] + 12.0);
                 end_act(*p, y, &mut act_stacks, &mut act_spans);
             }
+            SeqEvent::Create(p) => {
+                expand_blocks(
+                    &mut active_blocks,
+                    col_x[*p] - p_widths[*p] * 0.5,
+                    col_x[*p] + p_widths[*p] * 0.5,
+                );
+                if let Some(prev) = pending_create.replace(*p) {
+                    let ph = participant_h_of(prev);
+                    created_box_top[prev] = Some(y);
+                    lifeline_start[prev] = y + ph;
+                    y += ph + 14.0;
+                }
+            }
             SeqEvent::Destroy(p) => {
-                let dy = y + 6.0;
-                destroyed_y[*p] = Some(dy);
-                positioned_events.push(PositionedEvent::Destroy {
-                    participant: *p,
-                    y: dy,
-                });
-                y += 14.0;
+                expand_blocks(&mut active_blocks, col_x[*p] - 12.0, col_x[*p] + 12.0);
+                if let Some(prev) = pending_destroy.replace(*p) {
+                    let dy = y + 6.0;
+                    destroyed_y[prev] = Some(dy);
+                    positioned_events.push(PositionedEvent::Destroy {
+                        participant: prev,
+                        y: dy,
+                    });
+                    y += 14.0;
+                }
             }
             SeqEvent::Message {
                 from,
@@ -1116,8 +1225,34 @@ pub(crate) fn render(
             } => {
                 let ft =
                     ft_opt.unwrap_or_else(|| format_and_measure("", &font_family, msg_font_size));
+                let creating = pending_create.take();
+                let created_target = creating.filter(|&cp| cp == *to && from != to);
                 if from == to {
-                    let msg_y = y + 8.0;
+                    expand_blocks(
+                        &mut active_blocks,
+                        col_x[*from] - 12.0,
+                        col_x[*from] + SELF_LOOP_W + ft.width + 12.0,
+                    );
+                } else {
+                    let mut x_lo = col_x[*from].min(col_x[*to]) - 12.0;
+                    let mut x_hi = col_x[*from].max(col_x[*to]) + 12.0;
+                    if let Some(cp) = creating {
+                        x_lo = x_lo.min(col_x[cp] - p_widths[cp] * 0.5);
+                        x_hi = x_hi.max(col_x[cp] + p_widths[cp] * 0.5);
+                    }
+                    expand_blocks(&mut active_blocks, x_lo, x_hi);
+                }
+                if from == to {
+                    let msg_y = if let Some(cp) = creating {
+                        let cp_h = participant_h_of(cp);
+                        let my = (y + 8.0).max(y + cp_h * 0.5);
+                        let btop = my - cp_h * 0.5;
+                        created_box_top[cp] = Some(btop);
+                        lifeline_start[cp] = btop + cp_h;
+                        my
+                    } else {
+                        y + 8.0
+                    };
                     let loop_h = (ft.height + 10.0).max(SELF_LOOP_H);
                     if *activate_to {
                         start_act(*to, msg_y, &mut act_stacks);
@@ -1131,15 +1266,39 @@ pub(crate) fn render(
                         arrow: *arrow,
                         y: msg_y,
                         text: ft,
+                        created_target: None,
                     });
-                    y = msg_y + loop_h + 18.0;
+                    if let Some(dp) = pending_destroy.take() {
+                        let dy = msg_y + loop_h;
+                        destroyed_y[dp] = Some(dy);
+                        positioned_events.push(PositionedEvent::Destroy {
+                            participant: dp,
+                            y: dy,
+                        });
+                    }
+                    let mut next_y = msg_y + loop_h + 18.0;
+                    if let Some(cp) = creating
+                        && let Some(btop) = created_box_top[cp]
+                    {
+                        next_y = next_y.max(btop + participant_h_of(cp) + 14.0);
+                    }
+                    y = next_y;
                 } else {
                     let text_h = if ft.lines.iter().all(|l| l.text.is_empty()) {
                         4.0
                     } else {
                         ft.height + 6.0
                     };
-                    let msg_y = y + text_h + 6.0;
+                    let msg_y = if let Some(cp) = creating {
+                        let cp_h = participant_h_of(cp);
+                        let my = (y + text_h + 6.0).max(y + cp_h * 0.5);
+                        let btop = my - cp_h * 0.5;
+                        created_box_top[cp] = Some(btop);
+                        lifeline_start[cp] = btop + cp_h;
+                        my
+                    } else {
+                        y + text_h + 6.0
+                    };
                     if *activate_to {
                         start_act(*to, msg_y, &mut act_stacks);
                     }
@@ -1152,13 +1311,44 @@ pub(crate) fn render(
                         arrow: *arrow,
                         y: msg_y,
                         text: ft,
+                        created_target,
                     });
-                    y = msg_y + 18.0;
+                    if let Some(dp) = pending_destroy.take() {
+                        destroyed_y[dp] = Some(msg_y);
+                        positioned_events.push(PositionedEvent::Destroy {
+                            participant: dp,
+                            y: msg_y,
+                        });
+                    }
+                    let mut next_y = msg_y + 18.0;
+                    if let Some(cp) = creating
+                        && let Some(btop) = created_box_top[cp]
+                    {
+                        next_y = next_y.max(btop + participant_h_of(cp) + 14.0);
+                    }
+                    y = next_y;
                 }
             }
             SeqEvent::Note { pos, from, to, .. } => {
                 let ft =
                     ft_opt.unwrap_or_else(|| format_and_measure("", &font_family, note_font_size));
+                let note_w = (ft.width + 24.0).max(60.0);
+                let (nx_lo, nx_hi) = match pos {
+                    NotePos::LeftOf => (col_x[*from] - note_w - 14.0, col_x[*from] - 14.0),
+                    NotePos::RightOf => (col_x[*from] + 14.0, col_x[*from] + 14.0 + note_w),
+                    NotePos::Over => {
+                        let lo = col_x[(*from).min(*to)];
+                        let hi = col_x[(*from).max(*to)];
+                        if from == to {
+                            (lo - note_w * 0.5, lo + note_w * 0.5)
+                        } else {
+                            let w = note_w.max(hi - lo + 30.0);
+                            let cx = (lo + hi) * 0.5;
+                            (cx - w * 0.5, cx + w * 0.5)
+                        }
+                    }
+                };
+                expand_blocks(&mut active_blocks, nx_lo, nx_hi);
                 let note_h = (ft.height + 14.0).max(30.0);
                 positioned_events.push(PositionedEvent::Note {
                     pos: *pos,
@@ -1173,6 +1363,23 @@ pub(crate) fn render(
         }
     }
 
+    // Flush any trailing `create` or `destroy` not followed by a message.
+    if let Some(cp) = pending_create.take() {
+        let ph = participant_h_of(cp);
+        created_box_top[cp] = Some(y);
+        lifeline_start[cp] = y + ph;
+        y += ph + 14.0;
+    }
+    if let Some(dp) = pending_destroy.take() {
+        let dy = y + 6.0;
+        destroyed_y[dp] = Some(dy);
+        positioned_events.push(PositionedEvent::Destroy {
+            participant: dp,
+            y: dy,
+        });
+        y += 14.0;
+    }
+
     let lifeline_bottom = y + 10.0;
     for p in 0..n {
         while !act_stacks[p].is_empty() {
@@ -1180,7 +1387,12 @@ pub(crate) fn render(
         }
     }
 
-    let layout_h = lifeline_bottom + participant_slot_h + CANVAS_PAD;
+    let footer_slot_h = if mirror_actors {
+        participant_slot_h
+    } else {
+        0.0
+    };
+    let layout_h = lifeline_bottom + footer_slot_h + CANVAS_PAD;
     let layout_w = content_w_inner.max(120.0);
 
     let title_text = if !chart.base.title.text.is_empty() {
@@ -1228,7 +1440,7 @@ pub(crate) fn render(
         let bx = min_x - 8.0;
         let bw = (max_x - min_x) + 16.0;
         let by = top_participant_y - box_header_pad;
-        let bh = lifeline_bottom + participant_slot_h + 6.0 - by;
+        let bh = lifeline_bottom + footer_slot_h + 6.0 - by;
         let fill = b.color.unwrap_or_else(|| palette.box_fill());
         content_canvas.rect(Rect {
             left: bx,
@@ -1279,16 +1491,19 @@ pub(crate) fn render(
 
     // 3. Dashed lifelines.
     for i in 0..n {
+        let start_y = lifeline_start[i];
         let end_y = destroyed_y[i].unwrap_or(lifeline_bottom);
-        content_canvas.line(Line {
-            color: Some(palette.edge_stroke),
-            stroke_width: 1.2,
-            left: col_x[i],
-            top: lifeline_top,
-            right: col_x[i],
-            bottom: end_y,
-            stroke_dash_array: Some("5,4".to_string()),
-        });
+        if end_y > start_y {
+            content_canvas.line(Line {
+                color: Some(palette.edge_stroke),
+                stroke_width: 1.2,
+                left: col_x[i],
+                top: start_y,
+                right: col_x[i],
+                bottom: end_y,
+                stroke_dash_array: Some("5,4".to_string()),
+            });
+        }
     }
 
     // 4. Activation bars.
@@ -1451,6 +1666,7 @@ pub(crate) fn render(
                 arrow,
                 y,
                 text,
+                created_target,
             } => {
                 let dash = arrow.dashed.then(|| "5,4".to_string());
                 if from == to {
@@ -1491,8 +1707,11 @@ pub(crate) fn render(
                     );
                 } else {
                     let x1 = col_x[*from];
-                    let x2 = col_x[*to];
+                    let mut x2 = col_x[*to];
                     let dir = if x2 >= x1 { 1.0 } else { -1.0 };
+                    if *created_target == Some(*to) {
+                        x2 -= dir * (p_widths[*to] * 0.5);
+                    }
                     content_canvas.line(Line {
                         color: Some(palette.edge_stroke),
                         stroke_width: 1.6,
@@ -1538,26 +1757,29 @@ pub(crate) fn render(
         }
     }
 
-    // 7. Top & bottom participant boxes / actors.
+    // 7. Top, inline-created & bottom participant boxes / actors.
     for (i, p) in seq.participants.iter().enumerate() {
+        let header_y = created_box_top[i].unwrap_or(top_participant_y);
         draw_participant_box(
             &mut content_canvas,
             p,
             &p_labels[i],
-            (col_x[i], top_participant_y),
+            (col_x[i], header_y),
             (p_widths[i], box_h),
             &palette,
             (&font_family, font_size),
         );
-        draw_participant_box(
-            &mut content_canvas,
-            p,
-            &p_labels[i],
-            (col_x[i], lifeline_bottom),
-            (p_widths[i], box_h),
-            &palette,
-            (&font_family, font_size),
-        );
+        if mirror_actors && destroyed_y[i].is_none() {
+            draw_participant_box(
+                &mut content_canvas,
+                p,
+                &p_labels[i],
+                (col_x[i], lifeline_bottom),
+                (p_widths[i], box_h),
+                &palette,
+                (&font_family, font_size),
+            );
+        }
     }
 
     // 8. Notes on top so they stay crisp over lifelines.

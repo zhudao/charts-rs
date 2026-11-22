@@ -17,16 +17,16 @@ use std::collections::HashMap;
 use super::super::component::{RawPath, Rect};
 use super::super::error::{Error, Result};
 use super::super::theme::get_theme;
-use super::MermaidChart;
+use super::{ClickLink, MermaidChart, maybe_open_link, parse_click_link};
 use super::draw::{
-    EdgeMarker, EdgeStroke, NodeShape, build_smooth_edge_path, clip_point_to_rect,
-    clip_point_to_shape, draw_edge_label, draw_edge_marker, draw_node,
+    EdgeMarker, EdgeStroke, NodeShape, build_edge_path, clip_point_to_rect, clip_point_to_shape,
+    draw_edge_label, draw_edge_marker, draw_node,
 };
 use super::layout::{
     LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, sugiyama,
 };
-use super::preprocess::{Direction, SourceLine};
-use super::style::{MermaidPalette, StyleProps, parse_style_props};
+use super::preprocess::{Direction, EdgeCurve, MermaidInitConfig, SourceLine};
+use super::style::{MermaidPalette, StyleProps, parse_style_props, unquote_text};
 use super::text::{FormattedText, draw_multiline_text, format_and_measure};
 
 #[derive(Clone, Debug)]
@@ -73,6 +73,7 @@ struct ParsedFlowchart {
     subgraph_map: HashMap<String, usize>,
     class_defs: HashMap<String, StyleProps>,
     link_styles: Vec<(Option<usize>, StyleProps)>, // None => default
+    links: HashMap<String, ClickLink>,
 }
 
 impl ParsedFlowchart {
@@ -86,6 +87,7 @@ impl ParsedFlowchart {
             subgraph_map: HashMap::new(),
             class_defs: HashMap::new(),
             link_styles: Vec::new(),
+            links: HashMap::new(),
         }
     }
 
@@ -329,6 +331,114 @@ impl<'a> StmtScanner<'a> {
         })
     }
 
+    fn read_v11_shape_block(&mut self) -> Result<(Option<NodeShape>, Option<String>)> {
+        let open_pos = self.pos;
+        self.pos += 2; // consume `@{`
+        let start = self.pos;
+        let bytes = self.src.as_bytes();
+        let mut in_quote: Option<u8> = None;
+        let mut depth = 1usize;
+        let mut end = None;
+        while self.pos < bytes.len() {
+            let b = bytes[self.pos];
+            if let Some(q) = in_quote {
+                if b == b'\\' && self.pos + 1 < bytes.len() {
+                    self.pos += 2;
+                    continue;
+                }
+                if b == q {
+                    in_quote = None;
+                }
+                self.pos += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => in_quote = Some(b),
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(self.pos);
+                        self.pos += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        let Some(end_pos) = end else {
+            return Err(Error::Mermaid {
+                line: Some(self.line_no),
+                message: format!("unclosed v11 shape block starting near `{}`", &self.src[open_pos..]),
+            });
+        };
+        let body = &self.src[start..end_pos];
+        let mut shape: Option<NodeShape> = None;
+        let mut label: Option<String> = None;
+
+        // Split top-level comma-separated `key: value` pairs outside quotes.
+        let mut entries = Vec::new();
+        let mut cur_start = 0usize;
+        let mut q: Option<u8> = None;
+        let bbody = body.as_bytes();
+        let mut i = 0;
+        while i < bbody.len() {
+            let b = bbody[i];
+            if let Some(quote) = q {
+                if b == b'\\' && i + 1 < bbody.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == quote {
+                    q = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                q = Some(b);
+            } else if b == b',' {
+                entries.push(body[cur_start..i].trim());
+                cur_start = i + 1;
+            }
+            i += 1;
+        }
+        let tail = body[cur_start..].trim();
+        if !tail.is_empty() {
+            entries.push(tail);
+        }
+
+        for entry in entries {
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((raw_k, raw_v)) = entry.split_once(':') else {
+                return Err(Error::Mermaid {
+                    line: Some(self.line_no),
+                    message: format!("invalid v11 node property `{entry}` (expected `key: value`)"),
+                });
+            };
+            let key = unquote_text(raw_k.trim()).to_ascii_lowercase();
+            let val = unquote_text(raw_v.trim());
+            match key.as_str() {
+                "shape" => {
+                    shape = Some(parse_v11_shape(&val, self.line_no)?);
+                }
+                "label" => {
+                    label = Some(val);
+                }
+                _ => {}
+            }
+        }
+        if matches!(shape, Some(NodeShape::SmallCircle | NodeShape::FramedCircle))
+            && label.is_none()
+        {
+            label = Some(String::new());
+        }
+        Ok((shape, label))
+    }
+
     /// Reads `[/...]` or `[\...]` where the closing delimiter may be either
     /// `/]` or `\]` (Parallelogram vs Trapezoid).
     fn read_slash_delimited(&mut self, open: &str) -> Result<(NodeShape, String)> {
@@ -417,7 +527,11 @@ impl<'a> StmtScanner<'a> {
 
         let mut shape = None;
         let mut label = None;
-        if self.rest().starts_with("[/") {
+        if self.rest().starts_with("@{") {
+            let (v11_shape, v11_label) = self.read_v11_shape_block()?;
+            shape = v11_shape;
+            label = v11_label;
+        } else if self.rest().starts_with("[/") {
             let (s, l) = self.read_slash_delimited("[/")?;
             shape = Some(s);
             label = Some(l);
@@ -686,6 +800,15 @@ impl<'a> StmtScanner<'a> {
                 self.pos += 1;
                 dash_count += 1;
             }
+            if self.rest().starts_with(">>") {
+                let arrow = format!("{}{}", "-".repeat(dash_count), ">>");
+                return Err(Error::Mermaid {
+                    line: Some(self.line_no),
+                    message: format!(
+                        "invalid flowchart arrow `{arrow}` (hint: `{arrow}` is sequenceDiagram syntax; use `-->` in flowchart)"
+                    ),
+                });
+            }
             let end_marker = if self.rest().starts_with('>') {
                 self.pos += 1;
                 Some(EdgeMarker::Arrow)
@@ -808,7 +931,13 @@ fn parse_flowchart(direction: Direction, lines: &[SourceLine]) -> Result<ParsedF
                 }
                 continue;
             }
-            if trimmed.starts_with("accTitle") || trimmed.starts_with("click ") {
+            if let Some(rest) = trimmed.strip_prefix("click ") {
+                if let Some((id, link)) = parse_click_link(rest) {
+                    fc.links.insert(id, link);
+                }
+                continue;
+            }
+            if trimmed.starts_with("accTitle") {
                 continue;
             }
             if trimmed.starts_with("accDescr") {
@@ -1005,6 +1134,37 @@ fn parse_flowchart(direction: Direction, lines: &[SourceLine]) -> Result<ParsedF
     Ok(fc)
 }
 
+fn parse_v11_shape(name: &str, line_no: usize) -> Result<NodeShape> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "rect" | "process" | "rectangle" => Ok(NodeShape::Rect),
+        "rounded" | "event" => Ok(NodeShape::Rounded),
+        "stadium" | "terminal" | "pill" => Ok(NodeShape::Stadium),
+        "subproc" | "fr-rect" | "subprocess" => Ok(NodeShape::Subroutine),
+        "cyl" | "cylinder" | "database" | "db" => Ok(NodeShape::Cylinder),
+        "circle" | "circ" => Ok(NodeShape::Circle),
+        "dbl-circ" | "double-circle" | "doublecircle" => Ok(NodeShape::DoubleCircle),
+        "diam" | "diamond" | "decision" => Ok(NodeShape::Diamond),
+        "hex" | "hexagon" | "prepare" => Ok(NodeShape::Hexagon),
+        "lean-r" | "in-out" => Ok(NodeShape::Parallelogram),
+        "lean-l" | "out-in" => Ok(NodeShape::ParallelogramAlt),
+        "trap-b" | "priority" => Ok(NodeShape::Trapezoid),
+        "trap-t" | "manual" => Ok(NodeShape::TrapezoidAlt),
+        "odd" | "asym" | "asymmetric" => Ok(NodeShape::Asymmetric),
+        "doc" | "document" => Ok(NodeShape::Doc),
+        "docs" | "documents" => Ok(NodeShape::Docs),
+        "delay" | "half-rounded-rectangle" => Ok(NodeShape::Delay),
+        "tri" | "triangle" | "extract" => Ok(NodeShape::Triangle),
+        "flag" | "notch-pent" => Ok(NodeShape::Flag),
+        "sm-circ" | "start" => Ok(NodeShape::SmallCircle),
+        "f-circ" | "junction" => Ok(NodeShape::FramedCircle),
+        "text" => Ok(NodeShape::TextOnly),
+        other => Err(Error::Mermaid {
+            line: Some(line_no),
+            message: format!("unknown flowchart v11 shape `{other}`"),
+        }),
+    }
+}
+
 fn node_box_size(shape: NodeShape, label: &FormattedText) -> (f32, f32) {
     let text_w = label.width.max(16.0);
     let text_h = label.height.max(18.0);
@@ -1024,6 +1184,17 @@ fn node_box_size(shape: NodeShape, label: &FormattedText) -> (f32, f32) {
             let side = side.max(46.0);
             (side, side)
         }
+        NodeShape::SmallCircle => (20.0, 20.0),
+        NodeShape::FramedCircle => (24.0, 24.0),
+        NodeShape::Triangle => (
+            (text_w * 1.6 + 34.0).max(66.0),
+            (text_h * 1.6 + 32.0).max(56.0),
+        ),
+        NodeShape::Doc => ((text_w + 30.0).max(62.0), (text_h + 28.0).max(46.0)),
+        NodeShape::Docs => ((text_w + 38.0).max(70.0), (text_h + 34.0).max(52.0)),
+        NodeShape::Delay => ((text_w + 36.0).max(66.0), (text_h + 20.0).max(38.0)),
+        NodeShape::Flag => ((text_w + 42.0).max(74.0), (text_h + 20.0).max(38.0)),
+        NodeShape::TextOnly => ((text_w + 12.0).max(24.0), (text_h + 10.0).max(24.0)),
         NodeShape::Hexagon => ((text_w + 42.0).max(72.0), (text_h + 22.0).max(40.0)),
         NodeShape::Cylinder => ((text_w + 30.0).max(60.0), (text_h + 32.0).max(48.0)),
         NodeShape::Subroutine => ((text_w + 38.0).max(68.0), (text_h + 20.0).max(38.0)),
@@ -1039,11 +1210,54 @@ fn node_box_size(shape: NodeShape, label: &FormattedText) -> (f32, f32) {
     }
 }
 
+/// Returns `true` if the line segment `p0 -> p1` intersects the axis-aligned
+/// rectangle `[rx0, rx1] x [ry0, ry1]`.
+fn segment_intersects_rect(
+    p0: super::super::util::Point,
+    p1: super::super::util::Point,
+    rx0: f32,
+    ry0: f32,
+    rx1: f32,
+    ry1: f32,
+) -> bool {
+    let dx = p1.x - p0.x;
+    let dy = p1.y - p0.y;
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, p0.x - rx0),
+        (dx, rx1 - p0.x),
+        (-dy, p0.y - ry0),
+        (dy, ry1 - p0.y),
+    ] {
+        if p.abs() < 1e-6 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 <= t1
+}
+
 pub(crate) fn render(
     chart: &MermaidChart,
     theme_name: &str,
     fm_title: Option<&str>,
     direction: Direction,
+    init_cfg: &MermaidInitConfig,
     lines: &[SourceLine],
 ) -> Result<(String, f32, f32)> {
     let mut fc = parse_flowchart(direction, lines)?;
@@ -1092,13 +1306,20 @@ pub(crate) fn render(
 
     let theme = get_theme(theme_name);
     let bg_override = chart
-        .has_custom_background(&theme)
+        .has_custom_background()
         .then_some(chart.base.background_color);
     let palette = MermaidPalette::from_theme(&theme, bg_override);
     let font_family = chart.resolved_font_family(&theme);
-    let font_size = 14.0_f32;
-    let edge_font_size = 12.0_f32;
-    let sg_font_size = 13.0_f32;
+    let font_size = init_cfg.font_size.unwrap_or(14.0_f32);
+    let edge_font_size = init_cfg
+        .font_size
+        .map(|s| (s - 2.0).max(8.0))
+        .unwrap_or(12.0_f32);
+    let sg_font_size = init_cfg
+        .font_size
+        .map(|s| (s - 1.0).max(9.0))
+        .unwrap_or(13.0_f32);
+    let edge_curve = init_cfg.flowchart_curve.unwrap_or(EdgeCurve::Smooth);
 
     // Measure node labels and subgraph titles.
     let mut node_labels = Vec::with_capacity(fc.nodes.len());
@@ -1156,9 +1377,18 @@ pub(crate) fn render(
         });
     }
 
+    let rank_sep_extra = init_cfg
+        .flowchart_rank_spacing
+        .map(|v| (v - 54.0).max(-40.0))
+        .unwrap_or(0.0);
+    let node_sep_extra = init_cfg
+        .flowchart_node_spacing
+        .map(|v| (v - 34.0).max(-24.0))
+        .unwrap_or(0.0);
     let layout = sugiyama::layout(&LayeredGraph {
         direction: fc.direction,
-        rank_sep_extra: 0.0,
+        rank_sep_extra,
+        node_sep_extra,
         nodes: layout_nodes,
         edges: layout_edges,
         subgraphs: layout_subgraphs,
@@ -1240,15 +1470,39 @@ pub(crate) fn render(
 
         let title_ft = &sg_labels[sg_idx];
         if !title_ft.lines.is_empty() {
+            let ty = b.y + 12.0 + title_ft.height * 0.5;
+            let title_intersects_edges = |tx_left: f32, tx_right: f32| -> bool {
+                let ry0 = ty - title_ft.height * 0.5 - 4.0;
+                let ry1 = ty + title_ft.height * 0.5 + 4.0;
+                layout.edges.iter().any(|re| {
+                    re.waypoints.windows(2).any(|w| {
+                        segment_intersects_rect(w[0], w[1], tx_left, ry0, tx_right, ry1)
+                    })
+                })
+            };
+            let cx = b.x + b.width * 0.5;
+            let half_tw = title_ft.width * 0.5 + 6.0;
+            let (tx, anchor) = if !title_intersects_edges(cx - half_tw, cx + half_tw) {
+                (cx, "middle")
+            } else if !title_intersects_edges(b.x + 8.0, b.x + 12.0 + title_ft.width + 6.0) {
+                (b.x + 12.0, "start")
+            } else if !title_intersects_edges(
+                b.x + b.width - 12.0 - title_ft.width - 6.0,
+                b.x + b.width - 8.0,
+            ) {
+                (b.x + b.width - 12.0, "end")
+            } else {
+                (b.x + 12.0, "start")
+            };
             draw_multiline_text(
                 &mut content_canvas,
-                b.x + b.width * 0.5,
-                b.y + 12.0 + title_ft.height * 0.5,
+                tx,
+                ty,
                 title_ft,
                 &font_family,
                 sg_font_size,
                 text_color,
-                "middle",
+                anchor,
                 true,
             );
         }
@@ -1264,7 +1518,8 @@ pub(crate) fn render(
         }
     }
 
-    // 2. Edges.
+    // 2. Edges (pass 1: paths & markers; pass 2: labels).
+    let mut deferred_edge_labels = Vec::new();
     for (edge_idx, e) in fc.edges.iter().enumerate() {
         if e.stroke == EdgeStroke::Invisible {
             continue;
@@ -1334,7 +1589,7 @@ pub(crate) fn render(
             .clone()
             .or_else(|| (e.stroke == EdgeStroke::Dotted).then(|| "5,4".to_string()));
 
-        let (d, mid, start_dir, end_dir) = build_smooth_edge_path(&pts);
+        let (d, mid, start_dir, end_dir) = build_edge_path(&pts, edge_curve);
         content_canvas.raw_path(RawPath {
             d,
             fill: None,
@@ -1370,16 +1625,19 @@ pub(crate) fn render(
         {
             let ft = format_and_measure(lbl, &font_family, edge_font_size);
             let txt_color = style.color.unwrap_or(palette.text_color);
-            draw_edge_label(
-                &mut content_canvas,
-                mid,
-                &ft,
-                &palette,
-                txt_color,
-                &font_family,
-                edge_font_size,
-            );
+            deferred_edge_labels.push((mid, ft, txt_color));
         }
+    }
+    for (mid, ft, txt_color) in deferred_edge_labels {
+        draw_edge_label(
+            &mut content_canvas,
+            mid,
+            &ft,
+            &palette,
+            txt_color,
+            &font_family,
+            edge_font_size,
+        );
     }
 
     // 3. Nodes.
@@ -1403,6 +1661,7 @@ pub(crate) fn render(
         let stroke_w = style.stroke_width.unwrap_or(1.6);
         let txt_color = style.color.unwrap_or(palette.text_color);
 
+        let linked = maybe_open_link(&mut content_canvas, chart, fc.links.get(&n.id));
         draw_node(
             &mut content_canvas,
             shape,
@@ -1419,6 +1678,9 @@ pub(crate) fn render(
             &font_family,
             font_size,
         );
+        if linked {
+            content_canvas.push_link_close();
+        }
     }
 
     Ok((canvas.svg()?, out_w, out_h))

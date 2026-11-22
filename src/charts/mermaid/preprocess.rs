@@ -81,12 +81,41 @@ fn leading_indent(s: &str) -> usize {
     n
 }
 
+/// Edge routing curve style for flowcharts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EdgeCurve {
+    /// Smooth Catmull-Rom cubic Bézier curve (default).
+    #[default]
+    Smooth,
+    /// Straight polyline segments through waypoints.
+    Linear,
+    /// Orthogonal step segments between waypoints.
+    Step,
+}
+
+/// High-frequency configuration options parsed from YAML frontmatter (`config:`)
+/// or `%%{init: {...}}%%` directives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MermaidInitConfig {
+    pub(crate) font_family: Option<String>,
+    pub(crate) font_size: Option<f32>,
+    pub(crate) flowchart_curve: Option<EdgeCurve>,
+    pub(crate) flowchart_node_spacing: Option<f32>,
+    pub(crate) flowchart_rank_spacing: Option<f32>,
+    pub(crate) sequence_mirror_actors: Option<bool>,
+    pub(crate) sequence_show_numbers: Option<bool>,
+    pub(crate) xychart_show_legend: Option<bool>,
+}
+
 /// Result of preprocessing a raw Mermaid document.
 #[derive(Clone, Debug)]
 pub(crate) struct Preprocessed {
     pub(crate) kind: DiagramKind,
     pub(crate) title: Option<String>,
+    pub(crate) acc_title: Option<String>,
+    pub(crate) acc_descr: Option<String>,
     pub(crate) init_theme: Option<String>,
+    pub(crate) init_config: MermaidInitConfig,
     pub(crate) lines: Vec<SourceLine>,
 }
 
@@ -182,7 +211,98 @@ fn normalize_directive_json(raw: &str) -> String {
     out
 }
 
-fn parse_directive(body: &str, init_theme: &mut Option<String>) {
+fn parse_edge_curve(raw: &str) -> Option<EdgeCurve> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "basis" | "smooth" | "cardinal" | "monotonex" | "monotoney" => Some(EdgeCurve::Smooth),
+        "linear" => Some(EdgeCurve::Linear),
+        "step" | "stepbefore" | "stepafter" => Some(EdgeCurve::Step),
+        _ => None,
+    }
+}
+
+fn parse_config_f32(raw: &str) -> Option<f32> {
+    let cleaned = raw.trim().trim_end_matches("px").trim();
+    cleaned
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn parse_config_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn json_f32(v: &serde_json::Value) -> Option<f32> {
+    v.as_f64()
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .or_else(|| v.as_str().and_then(parse_config_f32))
+}
+
+fn apply_config_kv(section: Option<&str>, key: &str, raw_val: &str, cfg: &mut MermaidInitConfig) {
+    let val = unquote_yaml(raw_val);
+    let k = key.trim().to_ascii_lowercase();
+    match section {
+        None | Some("themevariables") => match k.as_str() {
+            "fontfamily" if !val.is_empty() => cfg.font_family = Some(val),
+            "fontsize" => {
+                if let Some(fs) = parse_config_f32(&val) {
+                    cfg.font_size = Some(fs.clamp(6.0, 72.0));
+                }
+            }
+            _ => {}
+        },
+        Some("flowchart") => match k.as_str() {
+            "curve" => {
+                if let Some(c) = parse_edge_curve(&val) {
+                    cfg.flowchart_curve = Some(c);
+                }
+            }
+            "nodespacing" => {
+                if let Some(v) = parse_config_f32(&val) {
+                    cfg.flowchart_node_spacing = Some(v);
+                }
+            }
+            "rankspacing" => {
+                if let Some(v) = parse_config_f32(&val) {
+                    cfg.flowchart_rank_spacing = Some(v);
+                }
+            }
+            _ => {}
+        },
+        Some("sequence") => match k.as_str() {
+            "mirroractors" => {
+                if let Some(b) = parse_config_bool(&val) {
+                    cfg.sequence_mirror_actors = Some(b);
+                }
+            }
+            "showsequencenumbers" => {
+                if let Some(b) = parse_config_bool(&val) {
+                    cfg.sequence_show_numbers = Some(b);
+                }
+            }
+            _ => {}
+        },
+        Some("xychart") => {
+            if k == "showlegend"
+                && let Some(b) = parse_config_bool(&val)
+            {
+                cfg.xychart_show_legend = Some(b);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_directive(
+    body: &str,
+    init_theme: &mut Option<String>,
+    init_config: &mut MermaidInitConfig,
+) {
     let trimmed = body.trim();
     // Accept `{init: {...}}`, `init: {...}`, or `{ "theme": ... }`.
     let inner = trimmed
@@ -201,16 +321,88 @@ fn parse_directive(body: &str, init_theme: &mut Option<String>) {
         trimmed
     };
     let normalized = normalize_directive_json(json_text);
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&normalized)
-        && let Some(theme_name) = val.get("theme").and_then(|v| v.as_str()).or_else(|| {
-            val.get("init")
-                .and_then(|i| i.get("theme"))
-                .and_then(|v| v.as_str())
-        })
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&normalized) else {
+        return;
+    };
+    let root = val.get("init").unwrap_or(&val);
+
+    if let Some(theme_name) = root.get("theme").and_then(|v| v.as_str())
         && let Some(mapped) = map_mermaid_theme(theme_name)
     {
         *init_theme = Some(mapped);
     }
+
+    if let Some(ff) = root
+        .get("fontFamily")
+        .or_else(|| root.get("themeVariables").and_then(|tv| tv.get("fontFamily")))
+        .and_then(|v| v.as_str())
+        && !ff.trim().is_empty()
+    {
+        init_config.font_family = Some(ff.trim().to_string());
+    }
+    if let Some(fs) = root
+        .get("fontSize")
+        .or_else(|| root.get("themeVariables").and_then(|tv| tv.get("fontSize")))
+        .and_then(json_f32)
+    {
+        init_config.font_size = Some(fs.clamp(6.0, 72.0));
+    }
+
+    if let Some(fc) = root.get("flowchart").and_then(|v| v.as_object()) {
+        if let Some(c) = fc
+            .get("curve")
+            .and_then(|v| v.as_str())
+            .and_then(parse_edge_curve)
+        {
+            init_config.flowchart_curve = Some(c);
+        }
+        if let Some(ns) = fc.get("nodeSpacing").and_then(json_f32) {
+            init_config.flowchart_node_spacing = Some(ns);
+        }
+        if let Some(rs) = fc.get("rankSpacing").and_then(json_f32) {
+            init_config.flowchart_rank_spacing = Some(rs);
+        }
+    }
+
+    if let Some(seq) = root.get("sequence").and_then(|v| v.as_object()) {
+        if let Some(b) = seq.get("mirrorActors").and_then(|v| v.as_bool()) {
+            init_config.sequence_mirror_actors = Some(b);
+        }
+        if let Some(b) = seq.get("showSequenceNumbers").and_then(|v| v.as_bool()) {
+            init_config.sequence_show_numbers = Some(b);
+        }
+    }
+
+    if let Some(xy) = root
+        .get("xyChart")
+        .or_else(|| root.get("xychart"))
+        .and_then(|v| v.as_object())
+        && let Some(b) = xy.get("showLegend").and_then(|v| v.as_bool())
+    {
+        init_config.xychart_show_legend = Some(b);
+    }
+}
+
+/// Tracks whether scanning `s` toggles `in_md` (inside a `` "`...`" ``
+/// Mermaid Markdown string). Returns the updated `in_md` state at end-of-line.
+fn scan_markdown_string_state(s: &str, mut in_md: bool) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !in_md {
+            if bytes[i] == b'"' && i + 1 < bytes.len() && bytes[i + 1] == b'`' {
+                in_md = true;
+                i += 2;
+                continue;
+            }
+        } else if bytes[i] == b'`' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            in_md = false;
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    in_md
 }
 
 /// Finds `%%` outside double-quoted strings, returning the byte offset if present.
@@ -263,6 +455,7 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
 
     let mut fm_title: Option<String> = None;
     let mut init_theme: Option<String> = None;
+    let mut init_config = MermaidInitConfig::default();
 
     // Optional YAML frontmatter at the very top (`--- ... ---`).
     if idx < raw_lines.len() && raw_lines[idx].1.trim() == "---" {
@@ -270,6 +463,7 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
         idx += 1;
         let mut closed = false;
         let mut in_config = false;
+        let mut sub_section: Option<(String, usize)> = None;
         while idx < raw_lines.len() {
             let line = raw_lines[idx].1;
             let trimmed = line.trim();
@@ -281,9 +475,10 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let indented = line.starts_with(' ') || line.starts_with('\t');
-            if !indented {
+            let indent = leading_indent(line);
+            if indent == 0 {
                 in_config = false;
+                sub_section = None;
                 if let Some((k, v)) = trimmed.split_once(':') {
                     let key = k.trim();
                     let val = v.trim();
@@ -293,12 +488,27 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
                         in_config = true;
                     }
                 }
-            } else if in_config
-                && let Some((k, v)) = trimmed.split_once(':')
-                && k.trim().eq_ignore_ascii_case("theme")
-                && let Some(mapped) = map_mermaid_theme(&unquote_yaml(v))
-            {
-                init_theme = Some(mapped);
+            } else if in_config {
+                if let Some((_, sec_indent)) = &sub_section
+                    && indent <= *sec_indent
+                {
+                    sub_section = None;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if val.is_empty() {
+                        sub_section = Some((key.to_ascii_lowercase(), indent));
+                    } else if let Some((sec_name, _)) = &sub_section {
+                        apply_config_kv(Some(sec_name.as_str()), key, val, &mut init_config);
+                    } else if key.eq_ignore_ascii_case("theme") {
+                        if let Some(mapped) = map_mermaid_theme(&unquote_yaml(val)) {
+                            init_theme = Some(mapped);
+                        }
+                    } else {
+                        apply_config_kv(None, key, val, &mut init_config);
+                    }
+                }
             }
         }
         if !closed {
@@ -309,22 +519,40 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
         }
     }
 
-    // Collect logical non-empty lines while extracting `%%{...}%%` directives
-    // and stripping `%%` comments.
+    // Collect logical non-empty lines while extracting `%%{...}%%` directives,
+    // stripping `%%` comments, and joining multiline `` "`...`" `` Markdown strings.
     let mut lines: Vec<SourceLine> = Vec::new();
     let mut in_directive = false;
     let mut directive_start_line = 0;
     let mut directive_buf = String::new();
+    let mut in_md_string = false;
+    let mut md_start_line = 0;
+    let mut md_indent = 0;
+    let mut md_buf = String::new();
 
     while idx < raw_lines.len() {
         let (line_no, mut slice) = raw_lines[idx];
         idx += 1;
 
+        if in_md_string {
+            md_buf.push('\n');
+            md_buf.push_str(slice.trim());
+            if !scan_markdown_string_state(slice, true) {
+                lines.push(SourceLine {
+                    line_no: md_start_line,
+                    indent: md_indent,
+                    text: std::mem::take(&mut md_buf),
+                });
+                in_md_string = false;
+            }
+            continue;
+        }
+
         loop {
             if in_directive {
                 if let Some(end) = slice.find("}%%") {
                     directive_buf.push_str(&slice[..end]);
-                    parse_directive(&directive_buf, &mut init_theme);
+                    parse_directive(&directive_buf, &mut init_theme, &mut init_config);
                     directive_buf.clear();
                     in_directive = false;
                     slice = &slice[end + 3..];
@@ -367,14 +595,30 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             let indent = leading_indent(slice);
             let trimmed = slice.trim();
             if !trimmed.is_empty() {
-                lines.push(SourceLine {
-                    line_no,
-                    indent,
-                    text: trimmed.to_string(),
-                });
+                if scan_markdown_string_state(trimmed, false) {
+                    in_md_string = true;
+                    md_start_line = line_no;
+                    md_indent = indent;
+                    md_buf.clear();
+                    md_buf.push_str(trimmed);
+                } else {
+                    lines.push(SourceLine {
+                        line_no,
+                        indent,
+                        text: trimmed.to_string(),
+                    });
+                }
             }
             break;
         }
+    }
+
+    if in_md_string && !md_buf.is_empty() {
+        lines.push(SourceLine {
+            line_no: md_start_line,
+            indent: md_indent,
+            text: md_buf,
+        });
     }
 
     if in_directive {
@@ -397,17 +641,21 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
         None => (first.text.as_str(), None),
     };
 
-    let mut body: Vec<SourceLine> = Vec::with_capacity(lines.len());
+    let mut raw_body: Vec<SourceLine> = Vec::with_capacity(lines.len());
     if let Some(t) = trailing
         && !t.is_empty()
     {
-        body.push(SourceLine {
+        raw_body.push(SourceLine {
             line_no: first.line_no,
             indent: 0,
             text: t.to_string(),
         });
     }
-    body.extend(lines.into_iter().skip(1));
+    raw_body.extend(lines.into_iter().skip(1));
+
+    // Extract accessibility directives (`accTitle:`, `accDescr:`, `accDescr { ... }`)
+    // centrally so every diagram engine inherits SVG `<title>`/`<desc>` support.
+    let (body, acc_title, acc_descr) = extract_accessibility(raw_body)?;
 
     let mut parts = header_text.split_whitespace();
     let keyword = parts.next().unwrap_or_default();
@@ -417,7 +665,9 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             let dir = match parts.next() {
                 Some(tok) => Direction::from_token(tok).ok_or_else(|| Error::Mermaid {
                     line: Some(first.line_no),
-                    message: format!("unknown flowchart direction `{tok}`"),
+                    message: format!(
+                        "unknown flowchart direction `{tok}` (expected one of: TB, TD, BT, LR, RL)"
+                    ),
                 })?,
                 None => Direction::TopBottom,
             };
@@ -487,9 +737,12 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             DiagramKind::XyChart { horizontal }
         }
         _ => {
+            let hint = suggest_diagram_kind(keyword)
+                .map(|s| format!(" (did you mean `{s}`?)"))
+                .unwrap_or_default();
             return Err(Error::Mermaid {
                 line: Some(first.line_no),
-                message: format!("unsupported Mermaid diagram type `{keyword}`"),
+                message: format!("unsupported Mermaid diagram type `{keyword}`{hint}"),
             });
         }
     };
@@ -497,9 +750,152 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
     Ok(Preprocessed {
         kind,
         title: fm_title,
+        acc_title,
+        acc_descr,
         init_theme,
+        init_config,
         lines: body,
     })
+}
+
+fn extract_accessibility(
+    lines: Vec<SourceLine>,
+) -> Result<(Vec<SourceLine>, Option<String>, Option<String>)> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut acc_title: Option<String> = None;
+    let mut acc_descr: Option<String> = None;
+    let mut in_descr_block = false;
+    let mut descr_start_line = 0usize;
+    let mut descr_parts: Vec<String> = Vec::new();
+
+    for sl in lines {
+        let trimmed = sl.text.trim();
+        if in_descr_block {
+            if let Some(before_close) = trimmed.strip_suffix('}') {
+                let piece = before_close.trim();
+                if !piece.is_empty() {
+                    descr_parts.push(piece.to_string());
+                }
+                let joined = descr_parts.join("\n");
+                if !joined.is_empty() {
+                    acc_descr = Some(joined);
+                }
+                descr_parts.clear();
+                in_descr_block = false;
+            } else if !trimmed.is_empty() {
+                descr_parts.push(trimmed.to_string());
+            }
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("accTitle") {
+            let after = rest.trim_start();
+            if let Some(val) = after.strip_prefix(':') {
+                let t = val.trim();
+                if !t.is_empty() {
+                    acc_title = Some(t.to_string());
+                }
+                continue;
+            }
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("accDescr") {
+            let after = rest.trim_start();
+            if let Some(val) = after.strip_prefix(':') {
+                let d = val.trim();
+                if !d.is_empty() {
+                    acc_descr = Some(d.to_string());
+                }
+                continue;
+            }
+            if let Some(after_brace) = after.strip_prefix('{') {
+                let inner = after_brace.trim();
+                if let Some(before_close) = inner.strip_suffix('}') {
+                    let d = before_close.trim();
+                    if !d.is_empty() {
+                        acc_descr = Some(d.to_string());
+                    }
+                } else {
+                    in_descr_block = true;
+                    descr_start_line = sl.line_no;
+                    descr_parts.clear();
+                    if !inner.is_empty() {
+                        descr_parts.push(inner.to_string());
+                    }
+                }
+                continue;
+            }
+        }
+
+        out.push(sl);
+    }
+
+    if in_descr_block {
+        return Err(Error::Mermaid {
+            line: Some(descr_start_line),
+            message: "unclosed `accDescr { ... }` block".to_string(),
+        });
+    }
+
+    Ok((out, acc_title, acc_descr))
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn suggest_diagram_kind(keyword: &str) -> Option<&'static str> {
+    const KNOWN: &[&str] = &[
+        "flowchart",
+        "graph",
+        "sequenceDiagram",
+        "stateDiagram",
+        "stateDiagram-v2",
+        "classDiagram",
+        "classDiagram-v2",
+        "erDiagram",
+        "mindmap",
+        "quadrantChart",
+        "radar-beta",
+        "treemap-beta",
+        "pie",
+        "gantt",
+        "sankey-beta",
+        "xychart-beta",
+    ];
+    let lower = keyword.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    // Check prefix match for common shorthand (e.g. `sequence`, `quadrant`).
+    if lower.len() >= 4 {
+        for &cand in KNOWN {
+            if cand.to_ascii_lowercase().starts_with(&lower) {
+                return Some(cand);
+            }
+        }
+    }
+    let max_dist = (lower.len() / 2).clamp(1, 3);
+    let mut best: Option<(&'static str, usize)> = None;
+    for &cand in KNOWN {
+        let d = edit_distance(&lower, &cand.to_ascii_lowercase());
+        if d <= max_dist && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((cand, d));
+        }
+    }
+    best.map(|(cand, _)| cand)
 }
 
 #[cfg(test)]

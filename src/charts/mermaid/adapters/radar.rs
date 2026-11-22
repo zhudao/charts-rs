@@ -454,6 +454,7 @@ pub(crate) fn render(
 
     let mut radar = RadarChart::new_with_theme(series_list, indicators, theme_name);
     radar.shape = parsed.shape;
+    radar.visual_center = true;
     if let Some(t) = parsed.ticks {
         radar.split_number = t;
     }
@@ -463,7 +464,6 @@ pub(crate) fn render(
     apply_base_options(
         chart,
         &mut radar.base,
-        theme_name,
         effective_title,
         700.0,
         480.0,
