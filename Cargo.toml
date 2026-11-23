@@ -1,13 +1,12 @@
 [package]
 name = "charts-rs"
-version = "2.3.0"
+version = "2.4.0"
 authors = ["Tree Xie <tree.xie@outlook.com>"]
 edition = "2024"
 categories = ["multimedia::images"]
 keywords = ["charts", "svg", "plot", "visualization", "graph"]
 description = "A charts library for rust"
 license = "Apache-2.0"
-homepage = "https://github.com/vicanso/charts-rs"
 repository = "https://github.com/vicanso/charts-rs"
 exclude = [
     "asset/*",
@@ -22,20 +21,26 @@ exclude = [
     # Pages of pictures, which are in `asset` and not in the package.
     "theme.md",
     "docs/gallery.md",
+    # Implementation plan and Mermaid contributor docs.
+    "docs/mcp-plan.md",
+    "docs/mermaid-design.md",
+    "docs/mermaid-issues.md",
+    # Concatenated LLM bundle (duplicates docs/guide.md and docs/json.md).
+    "llms-full.txt",
 ]
 readme = "./README.md"
 rust-version = "1.88"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-arc-swap = "1.9.2"
+arc-swap = "1.9.5"
 image = { version = "0.25.10", default-features = false, optional = true }
-resvg = { version = "0.48.1", default-features = false, features = [
+resvg = { version = "0.50.0", default-features = false, features = [
     "text",
     "system-fonts",
 ], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.154"
 ttf-parser = { version = "0.25.1", default-features = false, features = [
     "std",
     "variable-fonts",

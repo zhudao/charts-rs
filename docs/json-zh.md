@@ -46,7 +46,7 @@
 | `x` | 数字 | `0` | 图表在 SVG 中的水平偏移。 |
 | `y` | 数字 | `0` | 图表在 SVG 中的垂直偏移。 |
 | `margin` | 边距 | `5` | 图表四周的外边距。 |
-| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体。字体需要先加载（见使用指南的[字体](./guide-zh.md#字体)一节），文字宽度才能准确测量。 |
+| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体。未注册的字体名不会报错：仍会写入 SVG，但文字宽度测量会静默回退到 `"Roboto"`（见使用指南的[字体](./guide-zh.md#字体)一节）。 |
 | `compact` | 布尔 | `false` | 输出精简的 SVG：画面相同，体积通常小 20–30%。 |
 | `empty_text` | 字符串 |  | 没有数据可画时显示在绘图区中央的文字。 |
 
@@ -478,7 +478,7 @@
 | `bubble` | 布尔 | `false` | 气泡图：系列数据为 `[x, y, size]` 三元组，标记面积随 size 变化。 |
 | `bubble_min_size` | 数字 | `4` | 最小气泡的半径。 |
 | `bubble_max_size` | 数字 | `30` | 最大气泡的半径。 |
-| `series_symbols` | 数组 |  | 各系列的标记：用字符串写出形状（`"circle"`、`"triangle"`、`"rect"`、`"diamond"`），或写成带 `type` 和填充色 `color` 的对象。大小由 `series_symbol_sizes` 决定。默认各系列依次使用这四种形状，颜色为系列颜色。 |
+| `series_symbols` | （字符串 / 对象）数组 |  | 各系列的标记：用字符串写出形状（`"circle"`、`"triangle"`、`"rect"`、`"diamond"`），或写成带 `type` 和填充色 `color` 的对象。大小由 `series_symbol_sizes` 决定。默认各系列依次使用这四种形状，颜色为系列颜色。 |
 | `x_axis_config` | 对象 |  | x 轴配置（散点图的 x 轴是数值轴）。默认与 `y_axis_configs` 的第一项相同。 |
 | `regression` | `"linear"` / `"exponential"` / `"logarithmic"` / `"polynomial"` |  | 为每个系列绘制最贴合其数据点的该类型曲线（最小二乘拟合），颜色与系列相同。指数曲线只拟合 y 大于 0 的点，对数曲线只拟合 x 大于 0 的点。 |
 | `regression_order` | 0–1000 的整数 | `2` | `polynomial` 回归的阶数，1 到 6。 |
@@ -561,7 +561,7 @@
 | `height` | 正数 |  | 不生效：表格高度由各行高度决定。 |
 | `x` | 数字 | `0` | 图表在 SVG 中的水平偏移。 |
 | `y` | 数字 | `0` | 图表在 SVG 中的垂直偏移。 |
-| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体。字体需要先加载（见使用指南的[字体](./guide-zh.md#字体)一节），文字宽度才能准确测量。 |
+| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体。未注册的字体名不会报错：仍会写入 SVG，但文字宽度测量会静默回退到 `"Roboto"`（见使用指南的[字体](./guide-zh.md#字体)一节）。 |
 | `background_color` | 颜色 | 主题 | 标题区域的背景色；表头和表体各行分别使用 `header_background_color` 与 `body_background_colors`。 |
 | `title_text` | 字符串 |  | 标题文字；为空时不绘制标题。 |
 | `title_font_size` | 数字 | `18` | 标题字号。 |
@@ -577,20 +577,20 @@
 | `sub_title_margin` | 边距 |  | 副标题四周的边距。 |
 | `sub_title_align` | `"left"` / `"center"` / `"right"` | `"center"` | 副标题的水平对齐方式。 |
 | `sub_title_height` | 数字 | `20` | 副标题行占用的高度。 |
-| `data` | 数组 |  | 表格内容，每行是一个单元格数组；第一行为表头。单元格可以是字符串、数字（原样显示）或 `null`（空单元格）；数字数组表示迷你图，代替文字绘制在单元格里：一条反映这组数值走势的小折线，最小值在单元格底部、最大值在顶部，最后一个值上有圆点。数组里的 `null` 会让折线断开。 |
+| `data` | （字符串 / 数字 / 布尔 / null / 数字数组）二维数组 |  | 表格内容，每行是一个单元格数组；第一行为表头。单元格可以是字符串、数字、布尔（原样显示）或 `null`（空单元格）；数字数组表示迷你图，代替文字绘制在单元格里：一条反映这组数值走势的小折线，最小值在单元格底部、最大值在顶部，最后一个值上有圆点。数组里的 `null` 会让折线断开。 |
 | `spans` | 数字数组 |  | 各列宽度：小于 1 的值表示占表格宽度的比例，更大的值表示像素；其余列平分剩余宽度。 |
 | `text_aligns` | 字符串数组 |  | 各列文字的对齐方式：`"left"`、`"center"` 或 `"right"`。 |
 | `sparkline_type` | `"line"` / `"bar"` | `"line"` | 迷你图的样式：折线，或每个值一根从 0 开始的柱子。 |
 | `sparkline_color` | 颜色 |  | 迷你图的颜色；默认取主题调色板的第一个颜色。 |
 | `border_color` | 颜色 | 主题 | 行间分隔线的颜色。 |
 | `border_width` | 数字 | `1` | 行间分隔线及外边框的宽度。 |
-| `header_row_padding` | 边距 | `{left: 10, top: 8, right: 10, bottom: 8}` | 表头行的内边距。 |
+| `header_row_padding` | 边距 | `{"left": 10, "top": 8, "right": 10, "bottom": 8}` | 表头行的内边距。 |
 | `header_row_height` | 数字 | `30` | 表头行的最小高度。 |
 | `header_font_size` | 数字 | `14` | 表头字号。 |
 | `header_font_color` | 颜色 | 主题 | 表头字体颜色。 |
 | `header_font_weight` | 字符串 |  | 表头字重，例如 `"bold"`。 |
 | `header_background_color` | 颜色 | 主题 | 表头背景色。 |
-| `body_row_padding` | 边距 | `{left: 10, top: 5, right: 10, bottom: 5}` | 表体各行的内边距。 |
+| `body_row_padding` | 边距 | `{"left": 10, "top": 5, "right": 10, "bottom": 5}` | 表体各行的内边距。 |
 | `body_row_height` | 数字 | `30` | 表体各行的最小高度。 |
 | `body_font_size` | 数字 | `14` | 表体字号。 |
 | `body_font_color` | 颜色 | 主题 | 表体字体颜色。 |
@@ -607,7 +607,7 @@
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `indexes` | 数组 |  | 单元格位置 `[行, 列]`，从 0 开始计数，表头为第 0 行。 |
+| `indexes` | [整数, 整数] |  | 单元格位置 `[行, 列]`，从 0 开始计数，表头为第 0 行。 |
 | `font_color` | 颜色 |  | 单元格字体颜色。 |
 | `font_weight` | 字符串 |  | 单元格字重。 |
 | `background_color` | 颜色 |  | 单元格背景色。 |
@@ -657,7 +657,7 @@
 | `steps` | 0–1000 的整数 | `0` | 把数值分成这么多个等宽的分段，每段一种颜色，而不是连续渐变；`0` 和 `1` 表示保持连续。`colors` 的数量与分段数相同时，每段正好对应其中一种颜色。 |
 | `thresholds` | 数字数组 |  | 各分段的分界值；取代 `steps`。小于第一个分界值的数值属于第一段。 |
 | `symbol` | `"rect"` / `"circle"` | `"rect"` | 填充整个单元格（`rect`），或在每个有数值的单元格内画一个面积随数值变化的圆（`circle`），即打卡图。同一行的圆排列在一条线上，不显示数值标签。 |
-| `data` | 数组 |  | 单元格数据 `[index, value]`，其中 `index` = y 序号 × x 类目数 + x 序号。 |
+| `data` | [整数, 数字][] |  | 单元格数据 `[index, value]`，其中 `index` = y 序号 × x 类目数 + x 序号。 |
 
 <!-- example: heatmap -->
 
@@ -715,7 +715,7 @@
 | `increase_color` | 颜色 | 主题 | 增加项的柱颜色。 |
 | `decrease_color` | 颜色 | `#EE6666` | 减少项的柱颜色。 |
 | `total_color` | 颜色 | 主题 | 合计项的柱颜色。 |
-| `data` | 数组 |  | 每个类目一项：数字（变化量），或 `[value, is_total]`；合计项显示到此为止的累计值。 |
+| `data` | （数字 / [数字, 布尔]）数组 |  | 每个类目一项：数字（变化量），或 `[value, is_total]`；合计项显示到此为止的累计值。 |
 
 <!-- example: waterfall -->
 
@@ -748,8 +748,8 @@
 | `cell_gap` | 数字 | `3` | 方格之间的间距（像素）。 |
 | `month_label_height` | 数字 | `20` | 网格上方月份名称行的高度。 |
 | `week_label_width` | 数字 | `30` | 网格左侧星期名称列的宽度。 |
-| `show_dow_labels` | 数组 | `[1, 3, 5]` | 显示名称的星期，以 0（周日）到 6（周六）的数字表示。 |
-| `data` | 数组 |  | 数据：每天一项 `["YYYY-MM-DD", value]`。 |
+| `show_dow_labels` | 0–6 整数数组 | `[1, 3, 5]` | 显示名称的星期，以 0（周日）到 6（周六）的数字表示。 |
+| `data` | [日期, 数字][] |  | 数据：每天一项 `["YYYY-MM-DD", value]`。 |
 
 <!-- example: calendar -->
 
@@ -896,7 +896,7 @@
 |---|---|---|---|
 | `name` | 字符串 |  | 系列名称，显示在图例中。 |
 | `index` | 非负整数 |  | 在调色板中的位置；默认取系列的序号。 |
-| `data` | 数组 |  | 每个类目一个箱体：`[min, q1, median, q3, max]`。 |
+| `data` | [数字, 数字, 数字, 数字, 数字][] |  | 每个类目一个箱体：`[min, q1, median, q3, max]`。 |
 
 <!-- example: box_plot -->
 
@@ -1320,14 +1320,26 @@
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `lines` | 数组 |  | 各条流向。每条是 `{ "from": [x, y], "to": [x, y], "value": 数字, "name": "" }`，或 `{ "coords": [[x, y], [x, y]], "value": 数字 }`。在地图上 `x` 是经度，`y` 是纬度。 |
+| `lines` | 对象数组 |  | 各条流向。见 [`lines[]`](#lines-1)。在地图上 `x` 是经度，`y` 是纬度。 |
 | `curveness` | 数字 | `0` | 线向行进方向的左侧弯曲的程度，按长度的比例。`0` 是直线。限制在 -1 到 1。 |
 | `min_width` | 数字 | `1` | 最小流量的线宽。`0` 表示 1。 |
 | `max_width` | 数字 | `6` | 最大流量的线宽。`0` 表示 6。 |
 | `arrow` | 布尔 | `true` | 在每条线的终点画箭头。 |
-| `geo_json` | 对象 |  | 线下面的区域：GeoJSON `FeatureCollection`（或单个 `Feature`），几何类型为 `Polygon` 或 `MultiPolygon`。没有它时图表是平面。 |
+| `geo_json` | 对象 / 字符串 |  | 线下面的区域：GeoJSON `FeatureCollection`（或单个 `Feature`），几何类型为 `Polygon` 或 `MultiPolygon`，或通过 `register_geo_json` 注册的地图名称。没有它时图表是平面。 |
 | `name_property` | 字符串 | `"name"` | GeoJSON 要素里作为区域名的属性。 |
 | `projection` | `"mercator"` / `"equirectangular"` | `"mercator"` | 经纬度铺到平面上的方式，与地图相同。没有 `geo_json` 时忽略。 |
+
+### `lines[]`
+
+<!-- keys: lines.lines -->
+
+| 键 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `from` | [数字, 数字] |  | 起点 `[x, y]`，未指定 `coords` 时使用。 |
+| `to` | [数字, 数字] |  | 终点 `[x, y]`，未指定 `coords` 时使用。 |
+| `coords` | [[数字, 数字], [数字, 数字]] |  | 起点与终点 `[[x1, y1], [x2, y2]]`；优先于 `from` 和 `to`。 |
+| `value` | 数字 | `1` | 流量权重，决定线宽。 |
+| `name` | 字符串 | `""` | 悬停提示中显示的名称。 |
 
 <!-- example: lines -->
 
@@ -1350,9 +1362,9 @@
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `geo_json` | 对象 |  | 区域数据：GeoJSON 的 `FeatureCollection`（或单个 `Feature`），几何类型为 `Polygon` 和 `MultiPolygon`，坐标为经纬度（度）。其它几何类型会被忽略。 |
+| `geo_json` | 对象 / 字符串 |  | 区域数据：GeoJSON 的 `FeatureCollection`（或单个 `Feature`，几何类型为 `Polygon` 和 `MultiPolygon`，坐标为经纬度），或通过 `register_geo_json` 注册的地图名称。其它几何类型会被忽略。 |
 | `name_property` | 字符串 | `"name"` | GeoJSON feature 中作为区域名称的属性；没有该属性时使用 feature 的 `id`。 |
-| `data` | 数组 |  | 数值：每个有数值的区域一项 `["区域名称", 数值]`。 |
+| `data` | [字符串, 数字][] |  | 数值：每个有数值的区域一项 `["区域名称", 数值]`。 |
 | `projection` | `"mercator"` / `"equirectangular"` | `"mercator"` | 经纬度到平面的投影方式：墨卡托投影保持形状（南北纬 85° 以外被截掉），等距圆柱投影直接使用经纬度。 |
 | `min` | 数字 | `0` | 色阶起点对应的数值。`min` 和 `max` 都为 `0` 时，色阶从最小值到最大值。 |
 | `max` | 数字 | `0` | 色阶终点对应的数值。 |
@@ -1414,7 +1426,7 @@
 | `x` | 数字 | `0` | 图表在 SVG 中的水平偏移。 |
 | `y` | 数字 | `0` | 图表在 SVG 中的垂直偏移。 |
 | `margin` | 边距 | 主题 | 图表四周的外边距。 |
-| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体。 |
+| `font_family` | 字符串 | `"Roboto"` | 所有文字使用的字体；未注册的字体名不会报错，仍会写入 SVG，但宽度测量会静默回退到 `"Roboto"`。 |
 | `background_color` | 颜色 | 主题 | 图表背景色。 |
 | `title_text` | 字符串 |  | 标题文字；会覆盖源码 frontmatter 或内部声明的标题。 |
 | `title_font_size` | 数字 | `18` | 标题字号。 |
@@ -1432,6 +1444,7 @@
 | `sub_title_height` | 数字 | `20` | 副标题行占用的高度。 |
 | `texts` | 对象数组 |  | 叠加在图表上的文字：版权声明、水印等。见 [`texts[]`](#texts)。 |
 | `compact` | 布尔 | `false` | 输出精简的 SVG：画面相同，体积通常小 20–30%。 |
+| `allow_links` | 布尔 | `true` | 为 `true` 时，安全的 `click` / `link` 指令会将节点包裹在 SVG `<a href="...">` 元素中（仅允许 `http://`、`https://`、`mailto:` 与相对路径，自动拦截 `javascript:` / `data:`）；渲染不可信输入时可设为 `false` 禁用全部超链接。 |
 
 <!-- example: mermaid -->
 

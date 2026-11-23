@@ -2,8 +2,7 @@
 
 [中文](./README-zh.md)
 
-**Charts for Rust, without a browser.** `charts-rs` draws 29 kinds of charts
-— plus 13 Mermaid diagram types with the optional `mermaid` feature —
+**Charts for Rust, without a browser.** `charts-rs` draws 28 chart types — plus `MultiChart` composition (29 default type names) and 13 Mermaid diagram types with the optional `mermaid` feature —
 as SVG, and as PNG, JPEG, WebP or AVIF, from a few lines of Rust or from a
 JSON document, in the manner of Apache ECharts.
 
@@ -35,7 +34,7 @@ JSON document, in the manner of Apache ECharts.
 </p>
 
 <p align="center">
-  <a href="https://github.com/vicanso/charts-rs/blob/main/docs/gallery.md"><b>All 29 chart types &amp; Mermaid diagrams →</b></a>
+  <a href="https://github.com/vicanso/charts-rs/blob/main/docs/gallery.md"><b>All 28 chart types, MultiChart &amp; Mermaid diagrams →</b></a>
   &nbsp;·&nbsp;
   <a href="https://charts.npmtrend.com/"><b>Try it in the browser →</b></a>
 </p>
@@ -47,13 +46,16 @@ JSON document, in the manner of Apache ECharts.
   and dashboards that are rendered on a server.
 - **Fast.** An SVG in well under a millisecond, a PNG in a few milliseconds
   ([benchmark](#benchmark)).
-- **29 chart types + 13 Mermaid diagrams**, from bars, lines and pies to
+- **28 chart types + `MultiChart` + 13 Mermaid diagrams**, from bars, lines and pies to
   candlesticks, heatmaps, sankey, gantt charts and maps — plus pure-Rust,
   zero-dependency Mermaid rendering under the optional `mermaid` feature — and
   several of them in one picture.
 - **Rust or JSON.** A typed API, or a JSON document with the same options.
   Every key is [documented](./docs/json.md) and checked: a typo is an error
-  with a hint, not a chart that silently ignores it.
+  with a hint, not a chart that silently ignores it. Exposes two-tier
+  (`Essential` / `Full`) JSON Schemas, `chart_catalog()`, structured
+  multi-issue validation (`validate_chart_json`), `RenderLimits`, and named
+  GeoJSON registration (`register_geo_json`) for MCP / LLM servers.
 - **Themes and fonts.** Ten themes and your own; your own fonts (TTF, OTF,
   TTC), Chinese, Japanese and Korean ones included, for the memory of the
   file.
@@ -135,10 +137,17 @@ charts-rs = { version = "2", features = ["mermaid"] }
 ```rust
 # #[cfg(feature = "mermaid")]
 # {
-use charts_rs::mermaid_to_svg;
+use charts_rs::{MermaidChart, mermaid_to_svg, mermaid_validate};
 
-let svg = mermaid_to_svg("flowchart LR\n  A[Client] --> B{Gateway}\n  B -->|OK| C[(DB)]").unwrap();
+let src = "flowchart LR\n  A[Client] --> B{Gateway}\n  B -->|OK| C[(DB)]";
+mermaid_validate(src).unwrap();
+let svg = mermaid_to_svg(src).unwrap();
 assert!(svg.starts_with("<svg"));
+
+// Disable SVG <a> links for untrusted Mermaid input:
+let mut safe_chart = MermaidChart::new(src);
+safe_chart.allow_links = false;
+assert!(safe_chart.svg().unwrap().starts_with("<svg"));
 # }
 ```
 
@@ -151,11 +160,15 @@ assert!(svg.starts_with("<svg"));
   lines, bullet — and `MultiChart`, which puts several on one canvas, their
   plots lined up one above the other.
 - **Mermaid** (optional `mermaid` feature): pure-Rust, zero-extra-dependency
-  SVG rendering for 13 diagram types (`flowchart` / `graph`, `sequenceDiagram`,
-  `stateDiagram` / `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`,
-  `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`,
-  `xychart-beta`, `radar-beta` / `radar`, `treemap-beta` / `treemap`),
-  inheriting the active `charts-rs` theme and composable in `MultiChart`.
+  SVG rendering and syntax validation (`mermaid_validate`) for 13 diagram types
+  (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`,
+  `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`,
+  `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`,
+  `treemap-beta` / `treemap`), inheriting the active `charts-rs` theme and
+  composable in `MultiChart`. Supports YAML frontmatter / `%%{init}%%` config
+  passthrough, `accTitle` / `accDescr` SVG accessibility metadata,
+  protocol-allowlisted `click` links (`allow_links`), v11 `@{ shape }` nodes,
+  multiline Markdown labels, and gantt `excludes` / `includes` / `vert`.
 - **Series**: stacked and 100% stacked, bars mixed with lines, two y axes,
   smooth and step lines, areas, bands and error bars, mark lines, points and
   areas, regression curves, marginal histograms, density contours, missing values.
@@ -173,6 +186,8 @@ assert!(svg.starts_with("<svg"));
 |---|---|
 | [Guide](./docs/guide.md) | Building charts in Rust and from JSON, axes, labels, fonts, images |
 | [JSON reference](./docs/json.md) | Every option of every chart: its type, its default, what it does |
+| [llms.txt](./llms.txt) | Compact LLM & MCP-ready reference (APIs, schemas, chart catalog, Mermaid spec) |
+| [llms-full.txt](./llms-full.txt) | Full LLM bundle (`llms.txt` + Guide + JSON reference, built with `make llms`) |
 | [Gallery](./docs/gallery.md) | Every chart type and its variants |
 | [Themes](./theme.md) | The ten built-in themes |
 | [Maps of China](./asset/geo/china/README.md) | GeoJSON of the provinces of China and of the cities of each, ready for a `MapChart` — in the repository, not in the crate |

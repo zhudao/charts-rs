@@ -14,10 +14,11 @@
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Charts supports twenty-nine chart types: bar, horizontal bar, line, lines, pie,
-//! radar, scatter, candlestick, table, heatmap, funnel, waterfall, multi
-//! chart, calendar, gauge, bullet, treemap, box plot, sunburst, sankey, tree,
-//! graph, parallel, theme river, histogram, polar bar, chord, gantt and map.
+//! Charts supports twenty-eight chart types plus `MultiChart` composition (29
+//! default type names): bar, horizontal bar, line, lines, pie, radar, scatter,
+//! candlestick, table, heatmap, funnel, waterfall, multi chart, calendar,
+//! gauge, bullet, treemap, box plot, sunburst, sankey, tree, graph, parallel,
+//! theme river, histogram, polar bar, chord, gantt and map.
 //!
 //! With the optional `mermaid` feature enabled (zero extra dependencies), it
 //! also renders 13 Mermaid diagram types (`flowchart` / `graph`,
@@ -25,7 +26,11 @@
 //! `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`,
 //! `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`, and
 //! `treemap-beta` / `treemap`) to pure SVG via `MermaidChart`, `mermaid_to_svg`,
-//! and `mermaid_to_svg_with_theme`.
+//! `mermaid_to_svg_with_theme`, and `mermaid_validate`. It supports YAML
+//! frontmatter / `%%{init}%%` configuration passthrough, `accTitle` /
+//! `accDescr` SVG accessibility metadata, safe `click` hyperlinks (controllable
+//! via `MermaidChart.allow_links`), v11 `@{ shape }` node syntax, and multiline
+//! Markdown strings.
 //!
 //! It supports ten built-in themes and is very easy to use.
 //! Each attribute can be customized, it can be saved as svg, png, jpeg,
@@ -430,15 +435,61 @@
 //! # Mermaid diagrams
 //!
 //! With the optional `mermaid` feature enabled (`charts-rs = { version = "2", features = ["mermaid"] }`),
-//! `mermaid_to_svg`, `mermaid_to_svg_with_theme`, and `MermaidChart` render 13 Mermaid
-//! diagram types directly to pure SVG:
+//! `mermaid_to_svg`, `mermaid_to_svg_with_theme`, `mermaid_validate`, and `MermaidChart` render
+//! and validate 13 Mermaid diagram types directly to pure SVG — including YAML frontmatter /
+//! `%%{init}%%` config passthrough (`fontFamily`, `flowchart.{curve,nodeSpacing,rankSpacing}`,
+//! `sequence.{mirrorActors,showSequenceNumbers}`, `xyChart.showLegend`), `accTitle` / `accDescr`
+//! accessibility tags, protocol-allowlisted `click` links (toggleable with
+//! `MermaidChart.allow_links`), v11 `@{ shape }` nodes, and multiline Markdown strings:
 //! ```rust
 //! # #[cfg(feature = "mermaid")]
 //! # {
-//! use charts_rs::mermaid_to_svg;
-//! let svg = mermaid_to_svg("flowchart LR\n  A[Client] --> B{Gateway}\n  B -->|OK| C[(DB)]").unwrap();
+//! use charts_rs::{MermaidChart, mermaid_to_svg, mermaid_validate};
+//! let src = "flowchart LR\n  A[Client] --> B@{ shape: diam, label: \"Gateway\" }\n  B -->|OK| C[(DB)]";
+//! mermaid_validate(src).unwrap();
+//! let svg = mermaid_to_svg(src).unwrap();
 //! assert!(svg.starts_with("<svg"));
+//!
+//! let mut chart = MermaidChart::new(src);
+//! chart.allow_links = false; // disable emitted <a> links for untrusted input
+//! assert!(chart.svg().unwrap().starts_with("<svg"));
 //! # }
+//! ```
+//!
+//! # Discovery, JSON Schema & unified dispatch (MCP / LLM ready)
+//!
+//! For dynamic callers such as MCP servers or LLM tools, [`list_chart_types`],
+//! [`chart_catalog`], [`list_themes`], [`get_font_families`],
+//! [`register_geo_json`], [`chart_json_schema_with`],
+//! [`validate_chart_json_with_limits`], and
+//! [`render_chart_from_value_with_limits`] expose machine-readable discovery,
+//! two-tier Draft 2020-12 JSON Schemas (`Essential` and `Full`) populated
+//! from `docs/json.md`, structured multi-issue validation, and resource-bounded
+//! SVG rendering. With the `mermaid` feature enabled, [`mermaid_capabilities`]
+//! also returns a `Serialize`-able [`MermaidCapabilities`] summary of the 13
+//! canonical diagrams, aliases, unsupported diagrams, v11 shapes, init config
+//! keys, features, and limitations:
+//! ```rust
+//! use charts_rs::{
+//!     RenderLimits, SchemaLevel, chart_catalog, chart_json_schema_with,
+//!     list_chart_types, list_themes, render_chart_from_value_with_limits,
+//!     validate_chart_json_with_limits,
+//! };
+//! assert!(list_chart_types().contains(&"bar"));
+//! assert!(!chart_catalog().is_empty());
+//! assert!(list_themes().contains(&"light"));
+//! let full = chart_json_schema_with("bar", SchemaLevel::Full).unwrap();
+//! let small = chart_json_schema_with("bar", SchemaLevel::Essential).unwrap();
+//! assert!(small.to_string().len() < full.to_string().len());
+//!
+//! let options = serde_json::json!({
+//!     "x_axis_data": ["A", "B"],
+//!     "series_list": [{"name": "S", "data": [10, 20]}]
+//! });
+//! let limits = RenderLimits::default();
+//! assert!(validate_chart_json_with_limits("bar", &options, &limits).unwrap().is_empty());
+//! let svg = render_chart_from_value_with_limits("bar", &options, &limits).unwrap();
+//! assert!(svg.starts_with("<svg"));
 //! ```
 //!
 //! # Compatibility
