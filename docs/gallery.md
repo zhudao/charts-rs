@@ -9,55 +9,55 @@ every option is described in the [JSON reference](./json.md).
 ## Bar
 
 <p align="center">
-  <img src="../asset/image/mix-line-bar.png" width="49%" alt="Bar">
-  <img src="../asset/image/bar-stack-percent.png" width="49%" alt="Bar">
+  <img src="../asset/image/mix-line-bar.png" width="49%" alt="Mixed bar and line chart">
+  <img src="../asset/image/bar-stack-percent.png" width="49%" alt="100% stacked bar chart">
 </p>
 
 <p align="center">
-  <img src="../asset/image/bar-error-bar.png" width="49%" alt="Bar">
-  <img src="../asset/image/texts.png" width="49%" alt="Bar">
+  <img src="../asset/image/bar-error-bar.png" width="49%" alt="Bar chart with error bars">
+  <img src="../asset/image/texts.png" width="49%" alt="Bar chart with overlay text">
 </p>
 
 ## Horizontal bar
 
 <p align="center">
-  <img src="../asset/image/horizontal-bar.png" width="49%" alt="Horizontal bar">
+  <img src="../asset/image/horizontal-bar.png" width="49%" alt="Horizontal bar chart">
 </p>
 
 ## Line
 
 <p align="center">
-  <img src="../asset/image/line.png" width="49%" alt="Line">
-  <img src="../asset/image/line-step.png" width="49%" alt="Line">
+  <img src="../asset/image/line.png" width="49%" alt="Smoothed line chart">
+  <img src="../asset/image/line-step.png" width="49%" alt="Step line chart">
 </p>
 
 <p align="center">
-  <img src="../asset/image/line-bump.png" width="49%" alt="Line">
-  <img src="../asset/image/line-band.png" width="49%" alt="Line">
+  <img src="../asset/image/line-bump.png" width="49%" alt="Bump line chart">
+  <img src="../asset/image/line-band.png" width="49%" alt="Line chart with confidence band">
 </p>
 
 ## Pie
 
 <p align="center">
-  <img src="../asset/image/pie.png" width="49%" alt="Pie">
-  <img src="../asset/image/pie-half.png" width="49%" alt="Pie">
+  <img src="../asset/image/pie.png" width="49%" alt="Nightingale rose pie chart">
+  <img src="../asset/image/pie-half.png" width="49%" alt="Half donut pie chart">
 </p>
 
 <p align="center">
-  <img src="../asset/image/pie-nested.png" width="49%" alt="Pie">
+  <img src="../asset/image/pie-nested.png" width="49%" alt="Nested pie chart">
 </p>
 
 ## Radar
 
 <p align="center">
-  <img src="../asset/image/radar.png" width="49%" alt="Radar">
+  <img src="../asset/image/radar.png" width="49%" alt="Radar chart">
 </p>
 
 ## Scatter
 
 <p align="center">
-  <img src="../asset/image/scatter.png" width="49%" alt="Scatter">
-  <img src="../asset/image/scatter-regression.png" width="49%" alt="Scatter">
+  <img src="../asset/image/scatter.png" width="49%" alt="Scatter chart">
+  <img src="../asset/image/scatter-regression.png" width="49%" alt="Scatter chart with polynomial regression">
 </p>
 
 <p align="center">
@@ -68,8 +68,8 @@ every option is described in the [JSON reference](./json.md).
 ## Candlestick
 
 <p align="center">
-  <img src="../asset/image/candlestick.png" width="49%" alt="Candlestick">
-  <img src="../asset/image/candlestick-ohlc.png" width="49%" alt="Candlestick">
+  <img src="../asset/image/candlestick.png" width="49%" alt="Candlestick chart">
+  <img src="../asset/image/candlestick-ohlc.png" width="49%" alt="OHLC bar chart">
 </p>
 
 ## Table
@@ -83,11 +83,11 @@ every option is described in the [JSON reference](./json.md).
 
 <p align="center">
   <img src="../asset/image/heatmap.png" width="49%" alt="Heatmap">
-  <img src="../asset/image/heatmap-scale.png" width="49%" alt="Heatmap">
+  <img src="../asset/image/heatmap-scale.png" width="49%" alt="Heatmap with continuous scale and labels">
 </p>
 
 <p align="center">
-  <img src="../asset/image/heatmap-punch-card.png" width="49%" alt="Heatmap">
+  <img src="../asset/image/heatmap-punch-card.png" width="49%" alt="Punch card heatmap">
 </p>
 
 ## Funnel
@@ -111,12 +111,12 @@ every option is described in the [JSON reference](./json.md).
 ## Gauge
 
 <p align="center">
-  <img src="../asset/image/gauge.png" width="49%" alt="Gauge">
-  <img src="../asset/image/gauge-segments.png" width="49%" alt="Gauge">
+  <img src="../asset/image/gauge.png" width="49%" alt="Gauge chart">
+  <img src="../asset/image/gauge-segments.png" width="49%" alt="Segmented gauge chart">
 </p>
 
 <p align="center">
-  <img src="../asset/image/gauge-rings.png" width="49%" alt="Gauge">
+  <img src="../asset/image/gauge-rings.png" width="49%" alt="Multi-ring gauge chart">
 </p>
 
 ## Bullet
@@ -153,15 +153,15 @@ every option is described in the [JSON reference](./json.md).
 ## Sankey
 
 <p align="center">
-  <img src="../asset/image/sankey.png" width="49%" alt="Sankey">
-  <img src="../asset/image/sankey-vertical.png" width="49%" alt="Sankey">
+  <img src="../asset/image/sankey.png" width="49%" alt="Horizontal Sankey diagram">
+  <img src="../asset/image/sankey-vertical.png" width="49%" alt="Vertical Sankey diagram">
 </p>
 
 ## Tree
 
 <p align="center">
-  <img src="../asset/image/tree.png" width="49%" alt="Tree">
-  <img src="../asset/image/tree-radial.png" width="49%" alt="Tree">
+  <img src="../asset/image/tree.png" width="49%" alt="Vertical tree diagram">
+  <img src="../asset/image/tree-radial.png" width="49%" alt="Radial tree diagram">
 </p>
 
 ## Graph
@@ -191,8 +191,8 @@ every option is described in the [JSON reference](./json.md).
 ## Polar bar
 
 <p align="center">
-  <img src="../asset/image/polar-bar.png" width="49%" alt="Polar bar">
-  <img src="../asset/image/polar-bar-radial.png" width="49%" alt="Polar bar">
+  <img src="../asset/image/polar-bar.png" width="49%" alt="Stacked polar bar chart">
+  <img src="../asset/image/polar-bar-radial.png" width="49%" alt="Radial polar bar chart">
 </p>
 
 ## Chord
@@ -249,13 +249,18 @@ every option is described in the [JSON reference](./json.md).
 </p>
 
 <p align="center">
+  <img src="../asset/image/mermaid-flowchart-subgraph-direction.png" width="51%" alt="Mermaid flowchart with per-subgraph direction">
+  <img src="../asset/image/mermaid-sankey.png" width="47%" alt="Mermaid sankey diagram">
+</p>
+
+<p align="center">
   <img src="../asset/image/mermaid-xychart.png" width="49%" alt="Mermaid xychart">
   <img src="../asset/image/mermaid-xychart-horizontal.png" width="49%" alt="Mermaid horizontal xychart">
 </p>
 
 <p align="center">
   <img src="../asset/image/mermaid-xychart-numeric.png" width="50%" alt="Mermaid numeric xychart with legend">
-  <img src="../asset/image/mermaid-sankey.png" width="48%" alt="Mermaid sankey diagram">
+  <img src="../asset/image/mermaid-class.png" width="48%" alt="Mermaid class diagram">
 </p>
 
 <p align="center">
@@ -264,21 +269,17 @@ every option is described in the [JSON reference](./json.md).
 </p>
 
 <p align="center">
-  <img src="../asset/image/mermaid-radar.png" width="49%" alt="Mermaid radar chart">
-  <img src="../asset/image/mermaid-class.png" width="49%" alt="Mermaid class diagram">
+  <img src="../asset/image/mermaid-radar.png" width="51%" alt="Mermaid radar chart">
+  <img src="../asset/image/mermaid-quadrant.png" width="47%" alt="Mermaid quadrant chart">
 </p>
 
 <p align="center">
-  <img src="../asset/image/mermaid-quadrant.png" width="51%" alt="Mermaid quadrant chart">
-  <img src="../asset/image/mermaid-sequence-lifecycle.png" width="47%" alt="Mermaid sequence lifecycle">
+  <img src="../asset/image/mermaid-sequence-lifecycle.png" width="53%" alt="Mermaid sequence lifecycle">
+  <img src="../asset/image/mermaid-flowchart-nested-subgraphs.png" width="45%" alt="Mermaid flowchart nested subgraphs">
 </p>
 
 <p align="center">
-  <img src="../asset/image/mermaid-flowchart-nested-subgraphs.png" width="52%" alt="Mermaid flowchart nested subgraphs">
-  <img src="../asset/image/mermaid-sequence.png" width="46%" alt="Mermaid sequence diagram">
-</p>
-
-<p align="center">
-  <img src="../asset/image/mermaid-er.png" width="56%" alt="Mermaid ER diagram">
-  <img src="../asset/image/mermaid-state.png" width="31%" alt="Mermaid state diagram">
+  <img src="../asset/image/mermaid-sequence.png" width="40%" alt="Mermaid sequence diagram">
+  <img src="../asset/image/mermaid-er.png" width="34%" alt="Mermaid ER diagram">
+  <img src="../asset/image/mermaid-state.png" width="22%" alt="Mermaid state diagram">
 </p>

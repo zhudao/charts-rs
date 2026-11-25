@@ -1,6 +1,6 @@
 [package]
 name = "charts-rs"
-version = "2.4.0"
+version = "2.4.1"
 authors = ["Tree Xie <tree.xie@outlook.com>"]
 edition = "2024"
 categories = ["multimedia::images"]
@@ -15,7 +15,7 @@ exclude = [
     "Cargo.lock",
     # Of use in the repository only.
     ".github/*",
-    "CLAUDE.md",
+    "AGENTS.md",
     "Makefile",
     "cliff.toml",
     # Pages of pictures, which are in `asset` and not in the package.
@@ -67,6 +67,10 @@ mermaid = []
 [[example]]
 name = "mermaid"
 required-features = ["mermaid"]
+
+[[example]]
+name = "showcase"
+required-features = ["mermaid", "png"]
 
 [dev-dependencies]
 criterion = "0.8.2"

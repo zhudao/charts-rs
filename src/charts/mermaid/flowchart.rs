@@ -18,13 +18,17 @@ use super::super::component::{RawPath, Rect};
 use super::super::error::{Error, Result};
 use super::super::theme::get_theme;
 use super::draw::{
-    EdgeMarker, EdgeStroke, NodeShape, build_edge_path, clip_point_to_rect, clip_point_to_shape,
+    EdgeEnd, EdgeMarker, EdgeStroke, NodeShape, attach_edge_ends, build_routed_path,
     draw_edge_label, draw_edge_marker, draw_node,
 };
 use super::layout::{
-    LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, sugiyama,
+    EdgeRouting, LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, sugiyama,
 };
 use super::preprocess::{Direction, EdgeCurve, MermaidInitConfig, SourceLine};
+use super::style::{
+    EDGE_STROKE_WIDTH, EDGE_THICK_STROKE_WIDTH, NODE_STROKE_WIDTH, SUBGRAPH_RADIUS,
+    SUBGRAPH_STROKE_WIDTH,
+};
 use super::style::{MermaidPalette, StyleProps, parse_style_props, unquote_text};
 use super::text::{FormattedText, draw_multiline_text, format_and_measure};
 use super::{ClickLink, MermaidChart, maybe_open_link, parse_click_link};
@@ -62,6 +66,7 @@ struct FcSubgraph {
     title: String,
     parent: Option<usize>,
     inline_style: StyleProps,
+    direction: Option<Direction>,
 }
 
 struct ParsedFlowchart {
@@ -974,6 +979,7 @@ fn parse_flowchart(direction: Direction, lines: &[SourceLine]) -> Result<ParsedF
                     title,
                     parent,
                     inline_style: StyleProps::default(),
+                    direction: None,
                 });
                 sg_stack.push((sg_idx, sl.line_no));
                 continue;
@@ -987,8 +993,9 @@ fn parse_flowchart(direction: Direction, lines: &[SourceLine]) -> Result<ParsedF
                     line: Some(sl.line_no),
                     message: format!("unknown direction `{dir_tok}`"),
                 })?;
-                if sg_stack.is_empty() {
-                    fc.direction = dir;
+                match sg_stack.last() {
+                    None => fc.direction = dir,
+                    Some(&(sg_idx, _)) => fc.subgraphs[sg_idx].direction = Some(dir),
                 }
                 continue;
             }
@@ -1192,8 +1199,8 @@ fn node_box_size(shape: NodeShape, label: &FormattedText) -> (f32, f32) {
         NodeShape::SmallCircle => (20.0, 20.0),
         NodeShape::FramedCircle => (24.0, 24.0),
         NodeShape::Triangle => (
-            (text_w * 1.6 + 34.0).max(66.0),
-            (text_h * 1.6 + 32.0).max(56.0),
+            (text_w * 2.0 + 36.0).max(76.0),
+            (text_h * 1.8 + 36.0).max(60.0),
         ),
         NodeShape::Doc => ((text_w + 30.0).max(62.0), (text_h + 28.0).max(46.0)),
         NodeShape::Docs => ((text_w + 38.0).max(70.0), (text_h + 34.0).max(52.0)),
@@ -1322,9 +1329,15 @@ pub(crate) fn render(
         .unwrap_or(12.0_f32);
     let sg_font_size = init_cfg
         .font_size
-        .map(|s| (s - 1.0).max(9.0))
-        .unwrap_or(13.0_f32);
-    let edge_curve = init_cfg.flowchart_curve.unwrap_or(EdgeCurve::Smooth);
+        .map(|s| (s - 2.0).max(9.0))
+        .unwrap_or(12.0_f32);
+    let routing = match init_cfg.flowchart_curve {
+        None | Some(EdgeCurve::Step) => EdgeRouting::Orthogonal,
+        Some(EdgeCurve::Smooth) => EdgeRouting::Spline,
+        Some(EdgeCurve::Linear) => EdgeRouting::Polyline,
+    };
+
+    let is_horizontal = matches!(fc.direction, Direction::LeftRight | Direction::RightLeft);
 
     // Measure node labels and subgraph titles.
     let mut node_labels = Vec::with_capacity(fc.nodes.len());
@@ -1348,18 +1361,53 @@ pub(crate) fn render(
             height: h,
             subgraph: n.subgraph,
             attach_to: None,
+            center_port: is_anchor || !shape.spreads_ports_in(is_horizontal),
+            diamond_ports: !is_anchor && shape == NodeShape::Diamond,
         });
     }
 
     let mut sg_labels = Vec::with_capacity(fc.subgraphs.len());
     let mut layout_subgraphs = Vec::with_capacity(fc.subgraphs.len());
-    for sg in &fc.subgraphs {
+    // A subgraph's own `direction` only applies when no edge links one of its
+    // inner nodes (or nested subgraphs) to the outside; edges attached to the
+    // subgraph itself are allowed (Mermaid's documented limitation).
+    let sg_within = |mut cur: Option<usize>, target: usize| -> bool {
+        let mut guard = 0;
+        while let Some(idx) = cur {
+            if idx == target {
+                return true;
+            }
+            cur = fc.subgraphs.get(idx).and_then(|s| s.parent);
+            guard += 1;
+            if guard > fc.subgraphs.len() {
+                break;
+            }
+        }
+        false
+    };
+    let isolated = |sg_idx: usize| -> bool {
+        // `None` = the subgraph itself, `Some(true)` = inside, `Some(false)` = outside.
+        let side = |ep: &Endpoint| -> Option<bool> {
+            match *ep {
+                Endpoint::Subgraph(t) if t == sg_idx => None,
+                Endpoint::Subgraph(t) => Some(sg_within(Some(t), sg_idx)),
+                Endpoint::Node(u) => Some(sg_within(fc.nodes[u].subgraph, sg_idx)),
+            }
+        };
+        fc.edges.iter().all(|e| match (side(&e.from), side(&e.to)) {
+            (Some(a), Some(b)) => a == b,
+            (None, Some(inside)) | (Some(inside), None) => !inside,
+            (None, None) => true,
+        })
+    };
+    for (sg_idx, sg) in fc.subgraphs.iter().enumerate() {
         let ft = format_and_measure(&sg.title, &font_family, sg_font_size);
         layout_subgraphs.push(LayeredSubgraphInput {
             parent: sg.parent,
             title_width: ft.width,
             title_height: ft.height,
             concurrent_region: false,
+            direction: sg.direction.filter(|_| isolated(sg_idx)),
         });
         sg_labels.push(ft);
     }
@@ -1379,6 +1427,7 @@ pub(crate) fn render(
             to,
             has_label: e.label.as_ref().is_some_and(|l| !l.is_empty()),
             min_len: e.min_len,
+            hidden: e.stroke == EdgeStroke::Invisible,
         });
     }
 
@@ -1392,6 +1441,7 @@ pub(crate) fn render(
         .unwrap_or(0.0);
     let layout = sugiyama::layout(&LayeredGraph {
         direction: fc.direction,
+        routing,
         rank_sep_extra,
         node_sep_extra,
         nodes: layout_nodes,
@@ -1456,16 +1506,19 @@ pub(crate) fn render(
             .fill
             .unwrap_or_else(|| palette.subgraph_fill(depth));
         let stroke = sg.inline_style.stroke.unwrap_or(palette.subgraph_stroke);
-        let stroke_w = sg.inline_style.stroke_width.unwrap_or(1.2);
-        let text_color = sg.inline_style.color.unwrap_or(palette.text_color);
+        let stroke_w = sg
+            .inline_style
+            .stroke_width
+            .unwrap_or(SUBGRAPH_STROKE_WIDTH);
+        let text_color = sg.inline_style.color.unwrap_or(palette.muted_text);
 
         content_canvas.rect(Rect {
             left: b.x,
             top: b.y,
             width: b.width,
             height: b.height,
-            rx: Some(6.0),
-            ry: Some(6.0),
+            rx: Some(SUBGRAPH_RADIUS),
+            ry: Some(SUBGRAPH_RADIUS),
             fill: Some(fill.into()),
             color: Some(stroke),
             stroke_width: Some(stroke_w),
@@ -1475,7 +1528,7 @@ pub(crate) fn render(
 
         let title_ft = &sg_labels[sg_idx];
         if !title_ft.lines.is_empty() {
-            let ty = b.y + 12.0 + title_ft.height * 0.5;
+            let ty = b.y + 10.0 + title_ft.height * 0.5;
             let title_intersects_edges = |tx_left: f32, tx_right: f32| -> bool {
                 let ry0 = ty - title_ft.height * 0.5 - 4.0;
                 let ry1 = ty + title_ft.height * 0.5 + 4.0;
@@ -1487,18 +1540,19 @@ pub(crate) fn render(
             };
             let cx = b.x + b.width * 0.5;
             let half_tw = title_ft.width * 0.5 + 6.0;
-            let (tx, anchor) = if !title_intersects_edges(cx - half_tw, cx + half_tw) {
-                (cx, "middle")
-            } else if !title_intersects_edges(b.x + 8.0, b.x + 12.0 + title_ft.width + 6.0) {
-                (b.x + 12.0, "start")
-            } else if !title_intersects_edges(
-                b.x + b.width - 12.0 - title_ft.width - 6.0,
-                b.x + b.width - 8.0,
-            ) {
-                (b.x + b.width - 12.0, "end")
-            } else {
-                (b.x + 12.0, "start")
-            };
+            let (tx, anchor) =
+                if !title_intersects_edges(b.x + 6.0, b.x + 10.0 + title_ft.width + 6.0) {
+                    (b.x + 10.0, "start")
+                } else if !title_intersects_edges(cx - half_tw, cx + half_tw) {
+                    (cx, "middle")
+                } else if !title_intersects_edges(
+                    b.x + b.width - 12.0 - title_ft.width - 6.0,
+                    b.x + b.width - 8.0,
+                ) {
+                    (b.x + b.width - 12.0, "end")
+                } else {
+                    (b.x + 12.0, "start")
+                };
             draw_multiline_text(
                 &mut content_canvas,
                 tx,
@@ -1536,45 +1590,37 @@ pub(crate) fn render(
 
         let mut pts = routed.waypoints.clone();
         if !routed.self_loop {
-            let n_pts = pts.len();
-            let first_target = pts[1];
-            pts[0] = match e.from {
-                Endpoint::Node(u) => {
-                    let pos = layout.nodes[u];
-                    let (w, h) = node_sizes[u];
-                    let shape = fc.nodes[u].shape.unwrap_or(NodeShape::Rect);
-                    clip_point_to_shape(shape, pos.cx, pos.cy, w, h, first_target)
-                }
-                Endpoint::Subgraph(sg) => {
-                    let b = layout.subgraphs[sg];
-                    clip_point_to_rect(
-                        b.x + b.width * 0.5,
-                        b.y + b.height * 0.5,
-                        b.width,
-                        b.height,
-                        first_target,
-                    )
-                }
-            };
-            let last_target = pts[n_pts - 2];
-            pts[n_pts - 1] = match e.to {
-                Endpoint::Node(v) => {
-                    let pos = layout.nodes[v];
-                    let (w, h) = node_sizes[v];
-                    let shape = fc.nodes[v].shape.unwrap_or(NodeShape::Rect);
-                    clip_point_to_shape(shape, pos.cx, pos.cy, w, h, last_target)
-                }
-                Endpoint::Subgraph(sg) => {
-                    let b = layout.subgraphs[sg];
-                    clip_point_to_rect(
-                        b.x + b.width * 0.5,
-                        b.y + b.height * 0.5,
-                        b.width,
-                        b.height,
-                        last_target,
-                    )
+            let end_of = |ep: &Endpoint| -> EdgeEnd {
+                match *ep {
+                    Endpoint::Node(u) => {
+                        let pos = layout.nodes[u];
+                        let (w, h) = node_sizes[u];
+                        EdgeEnd::Shape {
+                            shape: fc.nodes[u].shape.unwrap_or(NodeShape::Rect),
+                            cx: pos.cx,
+                            cy: pos.cy,
+                            w,
+                            h,
+                        }
+                    }
+                    Endpoint::Subgraph(sg) => {
+                        let b = layout.subgraphs[sg];
+                        EdgeEnd::Box {
+                            x: b.x,
+                            y: b.y,
+                            w: b.width,
+                            h: b.height,
+                        }
+                    }
                 }
             };
+            attach_edge_ends(
+                &mut pts,
+                routing,
+                end_of(&e.from),
+                end_of(&e.to),
+                is_horizontal,
+            );
         }
 
         let mut style = default_link_style.clone();
@@ -1583,8 +1629,8 @@ pub(crate) fn render(
         }
 
         let base_width = match e.stroke {
-            EdgeStroke::Thick => 3.2,
-            EdgeStroke::Solid | EdgeStroke::Dotted => 1.8,
+            EdgeStroke::Thick => EDGE_THICK_STROKE_WIDTH,
+            EdgeStroke::Solid | EdgeStroke::Dotted => EDGE_STROKE_WIDTH,
             EdgeStroke::Invisible => 0.0,
         };
         let stroke_color = style.stroke.unwrap_or(palette.edge_stroke);
@@ -1594,7 +1640,7 @@ pub(crate) fn render(
             .clone()
             .or_else(|| (e.stroke == EdgeStroke::Dotted).then(|| "5,4".to_string()));
 
-        let (d, mid, start_dir, end_dir) = build_edge_path(&pts, edge_curve);
+        let (d, mid, start_dir, end_dir) = build_routed_path(&pts, routing);
         content_canvas.raw_path(RawPath {
             d,
             fill: None,
@@ -1663,7 +1709,7 @@ pub(crate) fn render(
         let shape = n.shape.unwrap_or(NodeShape::Rect);
         let fill = style.fill.unwrap_or(palette.node_fill);
         let stroke = style.stroke.unwrap_or(palette.node_stroke);
-        let stroke_w = style.stroke_width.unwrap_or(1.6);
+        let stroke_w = style.stroke_width.unwrap_or(NODE_STROKE_WIDTH);
         let txt_color = style.color.unwrap_or(palette.text_color);
 
         let linked = maybe_open_link(&mut content_canvas, chart, fc.links.get(&n.id));

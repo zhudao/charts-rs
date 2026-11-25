@@ -1,6 +1,11 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents when working with code in this repository.
+
+## Rules
+
+- **Format before every commit**: Always run `cargo fmt --all` and verify with `cargo fmt --all --check` before every commit (matching CI). Never run bare `rustfmt <file>` without `--edition 2024`, as it applies the wrong edition's import ordering.
+- **Verify before committing**: Run `cargo clippy --all-features --all-targets --all -- --deny=warnings` and `cargo test --features "mermaid,image-encoder"` (or the relevant test targets) before creating a commit.
 
 ## Commands
 
@@ -21,8 +26,9 @@ cargo clippy --features=image-encoder --all-targets --all -- --deny=warnings
 cargo test --features "mermaid,image-encoder"
 cargo clippy --all-features --all-targets --all -- --deny=warnings
 
-# Format
-cargo fmt
+# Format & check format (run before every commit)
+cargo fmt --all
+cargo fmt --all --check
 ```
 
 ## Architecture
@@ -82,7 +88,7 @@ Chart struct (embeds ChartBase via Deref) → fill_theme() → svg() method
 - **Box margins**: `left, top, right, bottom` (CSS-like padding/margin fields)
 - **`image-encoder` feature**: optional; enables PNG/JPEG/WebP/AVIF export
 - **`mermaid` feature**: optional (zero extra dependencies); enables pure-Rust SVG rendering for 13 Mermaid diagram types via `MermaidChart`, `mermaid_to_svg`, and `mermaid_to_svg_with_theme`
-- **Docs layout**: `README.md` / `README-zh.md` are the landing pages — nine thumbnails, the selling points, a quick start, the benchmark; keep them short. How-to detail goes into `docs/guide.md` (its Rust snippets are compiled as doctests with the README's) and `docs/guide-zh.md`, every picture into `docs/gallery.md`, every JSON key into `docs/json.md` / `docs/json-zh.md`
+- **Docs layout**: `README.md` / `README-zh.md` are the landing pages — six thumbnails (2×3), a full-width Mermaid flowchart banner, a collapsible showcase video, the selling points, a quick start, the benchmark; keep them short. How-to detail goes into `docs/guide.md` (its Rust snippets are compiled as doctests with the README's) and `docs/guide-zh.md`, every picture into `docs/gallery.md`, every JSON key into `docs/json.md` / `docs/json-zh.md`
 - **Options in Rust and JSON**: a JSON key is the Rust field path joined with `_` (`title_font_size` ↔ `title.font.size`); the exceptions are `x_boundary_gap` (`x_axis.boundary_gap`), `x_axis_type` (`x_axis.kind`), the `axis_` prefix of y axis keys, which the Rust fields leave out, and the `series` object of a heatmap (`heatmap_series`). JSON keys never change with the Rust structs
 
 ### Tests

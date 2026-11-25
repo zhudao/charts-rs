@@ -20,13 +20,15 @@ use super::super::error::{Error, Result};
 use super::super::theme::get_theme;
 use super::super::util::Point;
 use super::draw::{
-    EdgeMarker, NodeShape, build_smooth_edge_path, clip_point_to_rect, clip_point_to_shape,
-    draw_edge_label, draw_edge_marker, draw_node, draw_note_box,
+    EdgeEnd, EdgeMarker, NodeShape, attach_edge_ends, build_routed_path, clip_point_to_rect,
+    clip_point_to_shape, draw_edge_label, draw_edge_marker, draw_node, draw_note_box,
 };
 use super::layout::{
-    LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, NoteSide, sugiyama,
+    EdgeRouting, LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, NoteSide,
+    sugiyama,
 };
 use super::preprocess::{Direction, SourceLine};
+use super::style::{EDGE_STROKE_WIDTH, NODE_STROKE_WIDTH, SUBGRAPH_RADIUS, SUBGRAPH_STROKE_WIDTH};
 use super::style::{
     MermaidPalette, StyleDirective, StyleProps, resolve_style, split_inline_classes,
     try_parse_style_directive, unquote_text,
@@ -842,7 +844,7 @@ pub(crate) fn render(
     let desc_font_size = 12.0_f32;
     let edge_font_size = 12.0_f32;
     let note_font_size = 12.0_f32;
-    let sg_font_size = 13.0_f32;
+    let sg_font_size = 12.0_f32;
     let is_horizontal = matches!(st.direction, Direction::LeftRight | Direction::RightLeft);
 
     struct MeasuredState {
@@ -910,6 +912,12 @@ pub(crate) fn render(
             height: h,
             subgraph: n.subgraph,
             attach_to: n.attach_to,
+            center_port: is_anchor
+                || matches!(
+                    n.kind,
+                    StateKind::Start | StateKind::End | StateKind::Choice
+                ),
+            diamond_ports: !is_anchor && n.kind == StateKind::Choice,
         });
         measured.push(MeasuredState {
             title: note_ft,
@@ -939,6 +947,7 @@ pub(crate) fn render(
             title_width: ft.width,
             title_height: ft.height,
             concurrent_region: sg.concurrent_region,
+            direction: None,
         });
         sg_labels.push(ft);
     }
@@ -1013,6 +1022,7 @@ pub(crate) fn render(
             to: primary_to,
             has_label: e.label.as_ref().is_some_and(|l| !l.is_empty()),
             min_len: 1,
+            hidden: false,
         });
         edge_layout_slot.push(slot);
 
@@ -1027,6 +1037,7 @@ pub(crate) fn render(
                     to: t,
                     has_label: false,
                     min_len: 1,
+                    hidden: true,
                 });
             }
         }
@@ -1034,6 +1045,7 @@ pub(crate) fn render(
 
     let layout = sugiyama::layout(&LayeredGraph {
         direction: st.direction,
+        routing: EdgeRouting::Orthogonal,
         rank_sep_extra: 0.0,
         node_sep_extra: 0.0,
         nodes: layout_nodes,
@@ -1099,16 +1111,19 @@ pub(crate) fn render(
             .fill
             .unwrap_or_else(|| palette.subgraph_fill(depth));
         let stroke = sg.inline_style.stroke.unwrap_or(palette.subgraph_stroke);
-        let stroke_w = sg.inline_style.stroke_width.unwrap_or(1.3);
-        let text_color = sg.inline_style.color.unwrap_or(palette.text_color);
+        let stroke_w = sg
+            .inline_style
+            .stroke_width
+            .unwrap_or(SUBGRAPH_STROKE_WIDTH);
+        let text_color = sg.inline_style.color.unwrap_or(palette.muted_text);
 
         cc.rect(Rect {
             left: b.x,
             top: b.y,
             width: b.width,
             height: b.height,
-            rx: Some(8.0),
-            ry: Some(8.0),
+            rx: Some(SUBGRAPH_RADIUS),
+            ry: Some(SUBGRAPH_RADIUS),
             fill: Some(fill.into()),
             color: Some(stroke),
             stroke_width: Some(stroke_w),
@@ -1123,13 +1138,13 @@ pub(crate) fn render(
             header_bottom = b.y + hh;
             draw_multiline_text(
                 &mut cc,
-                b.x + b.width * 0.5,
+                b.x + 10.0,
                 b.y + hh * 0.5,
                 title_ft,
                 &font_family,
                 sg_font_size,
                 text_color,
-                "middle",
+                "start",
                 true,
             );
             cc.line(Line {
@@ -1224,63 +1239,44 @@ pub(crate) fn render(
         }
         let mut pts = routed.waypoints.clone();
         if !routed.self_loop {
-            let n_pts = pts.len();
-            let first_target = pts[1];
-            pts[0] = match e.from {
-                StateEndpoint::Node(u) => {
-                    let p = layout.nodes[u];
-                    clip_point_to_shape(
-                        node_shape_for_state(st.nodes[u].kind),
-                        p.cx,
-                        p.cy,
-                        measured[u].w,
-                        measured[u].h,
-                        first_target,
-                    )
-                }
-                StateEndpoint::Subgraph(sg) => {
-                    let b = layout.subgraphs[sg];
-                    clip_point_to_rect(
-                        b.x + b.width * 0.5,
-                        b.y + b.height * 0.5,
-                        b.width,
-                        b.height,
-                        first_target,
-                    )
+            let end_of = |ep: &StateEndpoint| -> EdgeEnd {
+                match *ep {
+                    StateEndpoint::Node(u) => {
+                        let p = layout.nodes[u];
+                        EdgeEnd::Shape {
+                            shape: node_shape_for_state(st.nodes[u].kind),
+                            cx: p.cx,
+                            cy: p.cy,
+                            w: measured[u].w,
+                            h: measured[u].h,
+                        }
+                    }
+                    StateEndpoint::Subgraph(sg) => {
+                        let b = layout.subgraphs[sg];
+                        EdgeEnd::Box {
+                            x: b.x,
+                            y: b.y,
+                            w: b.width,
+                            h: b.height,
+                        }
+                    }
                 }
             };
-            let last_target = pts[n_pts - 2];
-            pts[n_pts - 1] = match e.to {
-                StateEndpoint::Node(v) => {
-                    let p = layout.nodes[v];
-                    clip_point_to_shape(
-                        node_shape_for_state(st.nodes[v].kind),
-                        p.cx,
-                        p.cy,
-                        measured[v].w,
-                        measured[v].h,
-                        last_target,
-                    )
-                }
-                StateEndpoint::Subgraph(sg) => {
-                    let b = layout.subgraphs[sg];
-                    clip_point_to_rect(
-                        b.x + b.width * 0.5,
-                        b.y + b.height * 0.5,
-                        b.width,
-                        b.height,
-                        last_target,
-                    )
-                }
-            };
+            attach_edge_ends(
+                &mut pts,
+                EdgeRouting::Orthogonal,
+                end_of(&e.from),
+                end_of(&e.to),
+                is_horizontal,
+            );
         }
 
-        let (d, mid, _, end_dir) = build_smooth_edge_path(&pts);
+        let (d, mid, _, end_dir) = build_routed_path(&pts, EdgeRouting::Orthogonal);
         cc.raw_path(super::super::component::RawPath {
             d,
             fill: None,
             stroke: Some(palette.edge_stroke),
-            stroke_width: 1.7,
+            stroke_width: EDGE_STROKE_WIDTH,
             stroke_dash_array: e.dashed.then(|| "5,4".to_string()),
             stroke_linecap: Some("round"),
             stroke_linejoin: Some("round"),
@@ -1293,7 +1289,7 @@ pub(crate) fn render(
             end_dir,
             palette.edge_stroke,
             palette.opaque_bg,
-            1.7,
+            EDGE_STROKE_WIDTH,
         );
         if let Some(ref lbl) = e.label
             && !lbl.is_empty()
@@ -1324,7 +1320,7 @@ pub(crate) fn render(
         let eff_style = resolve_style(&n.classes, &n.inline_style, &st.class_defs);
         let fill = eff_style.fill.unwrap_or(palette.node_fill);
         let stroke = eff_style.stroke.unwrap_or(palette.node_stroke);
-        let stroke_w = eff_style.stroke_width.unwrap_or(1.6);
+        let stroke_w = eff_style.stroke_width.unwrap_or(NODE_STROKE_WIDTH);
         let text_color = eff_style.color.unwrap_or(palette.text_color);
 
         let linked = maybe_open_link(&mut cc, chart, st.links.get(&n.id));

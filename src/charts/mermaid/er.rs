@@ -20,11 +20,10 @@ use super::super::error::{Error, Result};
 use super::super::font::measure_text_width_family;
 use super::super::theme::get_theme;
 use super::MermaidChart;
-use super::draw::{
-    EdgeMarker, build_smooth_edge_path, clip_point_to_rect, draw_edge_label, draw_edge_marker,
-};
-use super::layout::{LayeredEdgeInput, LayeredGraph, LayeredNodeInput, sugiyama};
+use super::draw::{EdgeMarker, build_routed_path, draw_edge_label, draw_edge_marker};
+use super::layout::{EdgeRouting, LayeredEdgeInput, LayeredGraph, LayeredNodeInput, sugiyama};
 use super::preprocess::{Direction, SourceLine};
+use super::style::{EDGE_STROKE_WIDTH, NODE_STROKE_WIDTH};
 use super::style::{
     MermaidPalette, StyleDirective, StyleProps, mix_color, resolve_style, split_inline_classes,
     try_parse_style_directive, unquote_text,
@@ -514,6 +513,8 @@ pub(crate) fn render(
                 height: h,
                 subgraph: None,
                 attach_to: None,
+                center_port: false,
+                diamond_ports: false,
             });
             measured.push(MeasuredEntity {
                 title_ft,
@@ -559,6 +560,8 @@ pub(crate) fn render(
             height: h,
             subgraph: None,
             attach_to: None,
+            center_port: false,
+            diamond_ports: false,
         });
         measured.push(MeasuredEntity {
             title_ft,
@@ -578,6 +581,7 @@ pub(crate) fn render(
             to: r.to,
             has_label: r.label.is_some(),
             min_len: 1,
+            hidden: false,
         })
         .collect();
 
@@ -587,6 +591,7 @@ pub(crate) fn render(
     );
     let layout = sugiyama::layout(&LayeredGraph {
         direction: er.direction,
+        routing: EdgeRouting::Orthogonal,
         rank_sep_extra: if is_horizontal { 48.0 } else { 24.0 },
         node_sep_extra: if is_horizontal { 24.0 } else { 0.0 },
         nodes: layout_nodes,
@@ -656,27 +661,14 @@ pub(crate) fn render(
                 super::super::util::Point::from((p.cx + dx, loop_y)),
                 super::super::util::Point::from((p.cx + dx, bottom)),
             ];
-        } else {
-            let n_pts = pts.len();
-            let fp = layout.nodes[r.from];
-            let tp = layout.nodes[r.to];
-            pts[0] =
-                clip_point_to_rect(fp.cx, fp.cy, measured[r.from].w, measured[r.from].h, pts[1]);
-            pts[n_pts - 1] = clip_point_to_rect(
-                tp.cx,
-                tp.cy,
-                measured[r.to].w,
-                measured[r.to].h,
-                pts[n_pts - 2],
-            );
         }
 
-        let (d, mid, start_dir, end_dir) = build_smooth_edge_path(&pts);
+        let (d, mid, start_dir, end_dir) = build_routed_path(&pts, EdgeRouting::Orthogonal);
         cc.raw_path(RawPath {
             d,
             fill: None,
             stroke: Some(palette.edge_stroke),
-            stroke_width: 1.7,
+            stroke_width: EDGE_STROKE_WIDTH,
             stroke_dash_array: r.dashed.then(|| "5,4".to_string()),
             stroke_linecap: Some("round"),
             stroke_linejoin: Some("round"),
@@ -689,7 +681,7 @@ pub(crate) fn render(
             (-start_dir.0, -start_dir.1),
             palette.edge_stroke,
             palette.opaque_bg,
-            1.7,
+            EDGE_STROKE_WIDTH,
         );
         draw_edge_marker(
             &mut cc,
@@ -698,7 +690,7 @@ pub(crate) fn render(
             end_dir,
             palette.edge_stroke,
             palette.opaque_bg,
-            1.7,
+            EDGE_STROKE_WIDTH,
         );
         if let Some(ref lbl) = r.label {
             let ft = format_and_measure(lbl, &font_family, edge_font_size);
@@ -724,7 +716,7 @@ pub(crate) fn render(
         let eff_style = resolve_style(&ent.classes, &ent.inline_style, &er.class_defs);
         let base_fill = eff_style.fill.unwrap_or(palette.opaque_bg);
         let stroke = eff_style.stroke.unwrap_or(palette.node_stroke);
-        let stroke_w = eff_style.stroke_width.unwrap_or(1.6);
+        let stroke_w = eff_style.stroke_width.unwrap_or(NODE_STROKE_WIDTH);
         let text_color = eff_style.color.unwrap_or(palette.text_color);
 
         let x = pos.cx - m.w * 0.5;
@@ -759,14 +751,18 @@ pub(crate) fn render(
             continue;
         }
 
-        let header_fill = mix_color(palette.node_fill, stroke, 0.16);
+        let header_fill = eff_style
+            .fill
+            .map_or(palette.header_fill, |f| mix_color(f, stroke, 0.16));
         let zebra_fill = mix_color(
             base_fill,
             stroke,
             if palette.is_light { 0.05 } else { 0.09 },
         );
         let sep_color = mix_color(stroke, base_fill, 0.55);
-        let muted_color = mix_color(text_color, base_fill, 0.32);
+        let muted_color = eff_style
+            .color
+            .map_or(palette.muted_text, |c| mix_color(c, base_fill, 0.32));
         let badge_fill = mix_color(
             base_fill,
             palette.accent,

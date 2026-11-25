@@ -21,13 +21,15 @@ use super::super::font::measure_text_width_family;
 use super::super::theme::get_theme;
 use super::super::util::Point;
 use super::draw::{
-    EdgeMarker, build_smooth_edge_path, clip_point_to_rect, draw_cardinality_label,
-    draw_edge_label, draw_edge_marker, draw_note_box,
+    EdgeEnd, EdgeMarker, NodeShape, attach_edge_ends, build_routed_path, clip_point_to_rect,
+    draw_cardinality_label, draw_edge_label, draw_edge_marker, draw_note_box,
 };
 use super::layout::{
-    LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, NoteSide, sugiyama,
+    EdgeRouting, LayeredEdgeInput, LayeredGraph, LayeredNodeInput, LayeredSubgraphInput, NoteSide,
+    sugiyama,
 };
 use super::preprocess::{Direction, SourceLine};
+use super::style::{EDGE_STROKE_WIDTH, NODE_STROKE_WIDTH, SUBGRAPH_RADIUS, SUBGRAPH_STROKE_WIDTH};
 use super::style::{
     MermaidPalette, StyleDirective, StyleProps, mix_color, resolve_style, split_inline_classes,
     try_parse_style_directive, unquote_text,
@@ -832,6 +834,8 @@ pub(crate) fn render(
                 height: 20.0,
                 subgraph: n.subgraph,
                 attach_to: None,
+                center_port: true,
+                diamond_ports: false,
             });
             measured.push(MeasuredClass {
                 is_anchor: true,
@@ -858,6 +862,8 @@ pub(crate) fn render(
                 height: h,
                 subgraph: n.subgraph,
                 attach_to: n.attach_to,
+                center_port: false,
+                diamond_ports: false,
             });
             measured.push(MeasuredClass {
                 is_anchor: false,
@@ -913,6 +919,8 @@ pub(crate) fn render(
             height: h,
             subgraph: n.subgraph,
             attach_to: None,
+            center_port: false,
+            diamond_ports: false,
         });
         measured.push(MeasuredClass {
             is_anchor: false,
@@ -935,6 +943,7 @@ pub(crate) fn render(
             title_width: ft.width,
             title_height: ft.height,
             concurrent_region: false,
+            direction: None,
         });
         ns_labels.push(ft);
     }
@@ -947,11 +956,13 @@ pub(crate) fn render(
             to: r.to,
             has_label: r.label.is_some() || r.card_left.is_some() || r.card_right.is_some(),
             min_len: 1,
+            hidden: false,
         })
         .collect();
 
     let layout = sugiyama::layout(&LayeredGraph {
         direction: cd.direction,
+        routing: EdgeRouting::Orthogonal,
         rank_sep_extra: 32.0,
         node_sep_extra: 0.0,
         nodes: layout_nodes,
@@ -1000,16 +1011,19 @@ pub(crate) fn render(
             .fill
             .unwrap_or_else(|| palette.subgraph_fill(0));
         let stroke = ns.inline_style.stroke.unwrap_or(palette.subgraph_stroke);
-        let stroke_w = ns.inline_style.stroke_width.unwrap_or(1.2);
-        let text_color = ns.inline_style.color.unwrap_or(palette.text_color);
+        let stroke_w = ns
+            .inline_style
+            .stroke_width
+            .unwrap_or(SUBGRAPH_STROKE_WIDTH);
+        let text_color = ns.inline_style.color.unwrap_or(palette.muted_text);
 
         cc.rect(Rect {
             left: b.x,
             top: b.y,
             width: b.width,
             height: b.height,
-            rx: Some(6.0),
-            ry: Some(6.0),
+            rx: Some(SUBGRAPH_RADIUS),
+            ry: Some(SUBGRAPH_RADIUS),
             fill: Some(fill.into()),
             color: Some(stroke),
             stroke_width: Some(stroke_w),
@@ -1019,13 +1033,13 @@ pub(crate) fn render(
         let title_ft = &ns_labels[ns_idx];
         draw_multiline_text(
             &mut cc,
-            b.x + b.width * 0.5,
-            b.y + 12.0 + title_ft.height * 0.5,
+            b.x + 10.0,
+            b.y + 10.0 + title_ft.height * 0.5,
             title_ft,
             &font_family,
             ns_font_size,
             text_color,
-            "middle",
+            "start",
             true,
         );
     }
@@ -1073,26 +1087,32 @@ pub(crate) fn render(
         }
         let mut pts = routed.waypoints.clone();
         if !routed.self_loop {
-            let n_pts = pts.len();
-            let fp = layout.nodes[r.from];
-            let tp = layout.nodes[r.to];
-            pts[0] =
-                clip_point_to_rect(fp.cx, fp.cy, measured[r.from].w, measured[r.from].h, pts[1]);
-            pts[n_pts - 1] = clip_point_to_rect(
-                tp.cx,
-                tp.cy,
-                measured[r.to].w,
-                measured[r.to].h,
-                pts[n_pts - 2],
+            let end_of = |u: usize| -> EdgeEnd {
+                let p = layout.nodes[u];
+                EdgeEnd::Shape {
+                    shape: NodeShape::Rect,
+                    cx: p.cx,
+                    cy: p.cy,
+                    w: measured[u].w,
+                    h: measured[u].h,
+                }
+            };
+            let is_horizontal = matches!(cd.direction, Direction::LeftRight | Direction::RightLeft);
+            attach_edge_ends(
+                &mut pts,
+                EdgeRouting::Orthogonal,
+                end_of(r.from),
+                end_of(r.to),
+                is_horizontal,
             );
         }
 
-        let (d, mid, start_dir, end_dir) = build_smooth_edge_path(&pts);
+        let (d, mid, start_dir, end_dir) = build_routed_path(&pts, EdgeRouting::Orthogonal);
         cc.raw_path(RawPath {
             d,
             fill: None,
             stroke: Some(palette.edge_stroke),
-            stroke_width: 1.7,
+            stroke_width: EDGE_STROKE_WIDTH,
             stroke_dash_array: r.dashed.then(|| "5,4".to_string()),
             stroke_linecap: Some("round"),
             stroke_linejoin: Some("round"),
@@ -1105,7 +1125,7 @@ pub(crate) fn render(
             (-start_dir.0, -start_dir.1),
             palette.edge_stroke,
             palette.opaque_bg,
-            1.7,
+            EDGE_STROKE_WIDTH,
         );
         draw_edge_marker(
             &mut cc,
@@ -1114,7 +1134,7 @@ pub(crate) fn render(
             end_dir,
             palette.edge_stroke,
             palette.opaque_bg,
-            1.7,
+            EDGE_STROKE_WIDTH,
         );
         if let Some(ref cl) = r.card_left {
             deferred_cards.push((pts[0], (-start_dir.0, -start_dir.1), cl.as_str()));
@@ -1176,7 +1196,7 @@ pub(crate) fn render(
         let eff_style = resolve_style(&n.classes, &n.inline_style, &cd.class_defs);
         let fill = eff_style.fill.unwrap_or(palette.node_fill);
         let stroke = eff_style.stroke.unwrap_or(palette.node_stroke);
-        let stroke_w = eff_style.stroke_width.unwrap_or(1.6);
+        let stroke_w = eff_style.stroke_width.unwrap_or(NODE_STROKE_WIDTH);
         let text_color = eff_style.color.unwrap_or(palette.text_color);
         let header_fill = mix_color(fill, stroke, 0.14);
 
@@ -1282,13 +1302,12 @@ pub(crate) fn render(
                             .lines
                             .first()
                             .and_then(|l| {
-                                super::super::font::measure_text_width_family(
+                                super::super::font::measure_text_advance_family(
                                     &font_family,
                                     member_font_size,
                                     &l.text,
                                 )
                                 .ok()
-                                .map(|b| b.width())
                             })
                             .unwrap_or(ft.width);
                         if measured_w > 0.0 {
