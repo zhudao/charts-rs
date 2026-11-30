@@ -1,6 +1,6 @@
 # charts-rs
 
-> Pure-Rust, zero-browser charting and Mermaid diagram library: render 28 chart types plus `MultiChart` composition (29 default type names, 30 with `mermaid`) and 13 Mermaid diagram types to SVG — and optionally PNG, JPEG, WebP, or AVIF — from typed Rust APIs or validated JSON documents.
+> Pure-Rust, zero-browser charting, Mermaid, and Graphviz DOT diagram library: render 31 chart types plus `MultiChart` composition (32 default type names, 33 with `mermaid`, 34 with `mermaid` + `dot`), 19 Mermaid diagram types, and Graphviz DOT (`digraph` / `graph`) to SVG — and optionally PNG, JPEG, WebP, or AVIF — from typed Rust APIs or validated JSON documents.
 
 `charts-rs` (`#![forbid(unsafe_code)]`, Rust 1.88+, edition 2024) has no headless browser or Node.js dependency. Core SVG rendering is fast (tens of microseconds per chart) and ships with 10 built-in themes, custom font loading (TTF/OTF/TTC, including CJK), strict JSON schema validation with typo suggestions and structured multi-issue reporting, resource bounds (`RenderLimits`), named GeoJSON map registration, and machine-readable discovery/schema APIs designed for MCP servers and LLM tool calling.
 
@@ -8,20 +8,21 @@
 
 ```toml
 [dependencies]
-# Core pure-Rust SVG rendering (28 chart types + MultiChart, minimal deps)
+# Core pure-Rust SVG rendering (31 chart types + MultiChart, minimal deps)
 charts-rs = "2"
 
-# Add pure-Rust Mermaid rendering (13 diagram types, zero extra dependencies)
+# Add pure-Rust Mermaid rendering (19 diagram types, zero extra dependencies)
 charts-rs = { version = "2", features = ["mermaid"] }
 
 # Add per-format raster export (uses resvg + image; pick only what you need)
 charts-rs = { version = "2", features = ["mermaid", "png"] }
 ```
 
-- `default` (none): 28 core chart types + `multi` composition (29 type names), pure SVG output, JSON validation, Draft 2020-12 JSON Schema (`Essential` / `Full`), & unified dispatch APIs.
-- `mermaid`: Pure-Rust Mermaid parser & SVG renderer (13 canonical diagram types + 7 aliases, zero extra dependencies).
+- `default` (none): 31 core chart types + `multi` composition (32 type names), pure SVG output, JSON validation, Draft 2020-12 JSON Schema (`Essential` / `Full`), & unified dispatch APIs.
+- `mermaid`: Pure-Rust Mermaid parser & SVG renderer (19 canonical diagram types + 10 aliases, zero extra dependencies).
 - `png`, `jpeg`, `webp`, `avif`: Per-format raster encoders (`svg_to_png`, `svg_to_jpeg`, `svg_to_webp`, `svg_to_avif`); `avif` pulls in `rav1e`.
 - `image-encoder`: Umbrella feature enabling `png`, `jpeg`, `webp`, and `avif`.
+- `cli`: Enables `mermaid` + `image-encoder` to build the `charts-rs` CLI binary (`cargo install charts-rs --features cli`) for rendering `.mmd`, JSON, and Markdown documents (or validating with `--check`).
 
 ## Quickstart
 
@@ -45,11 +46,14 @@ use charts_rs::{
     ChartInfo, RenderLimits, SchemaLevel, chart_catalog, chart_example,
     chart_json_schema, chart_json_schema_with, get_font_families, list_chart_types,
     list_geo_json, list_themes, register_geo_json, render_chart_from_json,
-    render_chart_from_value_with_limits, validate_chart_json,
+    render_chart_from_value_with_limits, render_markdown, validate_chart_json,
     validate_chart_json_with_limits,
 };
 
-let types: &'static [&'static str] = list_chart_types(); // 29 default, 30 with `mermaid`
+// Also available: MarkdownOptions, MarkdownMode, MarkdownOutput, MarkdownImage, MarkdownIssue
+// render_markdown(&md, &MarkdownOptions::default()) rewrites `mermaid`/`charts-rs`/`chart` fenced blocks.
+
+let types: &'static [&'static str] = list_chart_types(); // 32 default, 33 with `mermaid`
 let catalog: Vec<ChartInfo> = chart_catalog();          // name, title, description, example
 let themes: &'static [&'static str] = list_themes();     // 10 built-in themes
 let fonts: Vec<String> = get_font_families()?;           // loaded font families
@@ -91,33 +95,51 @@ chart.allow_links = false;                       // disable <a> links for untrus
 let safe_svg = chart.svg()?;
 ```
 
+### Graphviz DOT API (`features = ["dot"]`)
+
+```rust
+use charts_rs::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
+
+let dot_src = "digraph { rankdir=LR; Client -> Gateway -> Database; }";
+dot_validate(dot_src)?;                          // line-numbered Error::Dot on invalid input
+let svg = dot_to_svg(dot_src)?;                  // default theme, auto-sized SVG
+let dark_svg = dot_to_svg_with_theme(dot_src, "dark")?;
+
+let mut dot = DotChart::new(dot_src);
+dot.allow_links = true;                          // opt in to safe <a> URL/href hyperlinks (default: false)
+let linked_svg = dot.svg()?;
+```
+
 ## Chart Selection Guide
 
 | Data shape / intent | Chart type(s) | Primary data key(s) |
 |---|---|---|
 | Category comparison (vertical / horizontal) | `bar`, `horizontal_bar` | `x_axis_data`, `series_list` |
-| Trend / time series / area / step / band | `line` | `x_axis_data` or `x_axis_values`, `series_list` |
+| Trend / time series / area / step / band / slope chart | `line` | `x_axis_data` or `x_axis_values`, `series_list` (`end_label: "both"` for slope charts) |
 | Part-to-whole / rings / Nightingale rose | `pie` | `series_list` |
 | Conversion / stage drop-off | `funnel` | `series_list` |
 | Correlation / bubble / regression / density | `scatter` | `series_list` (flat `[x,y,...]`) |
-| Distribution / quartiles | `histogram`, `box_plot` | `series_list` / `x_axis_data` + `box_series` |
+| Distribution / quartiles | `histogram`, `box_plot` | `series_list` / `x_axis_data` + `box_series` or `violin_series` (`box_style: "violin"`) |
 | Bridge / cumulative +/- steps | `waterfall` | `x_axis_data`, `data` |
 | Financial OHLC | `candlestick` | `x_axis_data`, `series_list` (4 per category) |
-| KPI single value / target vs ranges | `gauge`, `bullet` | `series_list` / `bullets` |
+| KPI single value / cards / targets | `stat`, `gauge`, `bullet` | `items` / `series_list` / `bullets` |
 | Multi-metric comparison / radial bars | `radar`, `polar_bar` | `indicators` / `x_axis_data`, `series_list` |
 | 2D matrix / daily calendar activity | `heatmap`, `calendar` | `x_axis_data` + `y_axis_data` + `series.data` / `data` |
 | Hierarchy | `treemap`, `sunburst`, `tree` | `series_data` (recursive) |
 | Directed flow / circular flow / network | `sankey`, `chord`, `graph` | `nodes`, `links` |
 | Multi-dimensional / stream over time | `parallel`, `theme_river` | `x_axis_data`, `series_list` |
 | Project timeline / tasks | `gantt` | `tasks` |
-| Geographic choropleth / origin-destination flows | `map`, `lines` | `geo_json` (object or map name), `data` / `lines` |
+| Roadmap / milestones / incident timeline | `timeline` | `periods` |
+| Geographic choropleth / scatter / bubble / flows | `map`, `lines` | `geo_json` (object or map name), `data`, `points` / `lines` |
 | Tabular data + inline sparklines | `table` | `data` (2D cell array) |
+| Keyword frequency / tag cloud | `word_cloud` | `words` (`{name, value}`) |
 | Stacked / aligned composite dashboard | `multi` | `child_charts` |
 | Flowcharts, sequence, ER, class, state, mindmap, etc. | `mermaid` | `source` |
+| Graphviz DOT directed (`digraph`) & undirected (`graph`) | `dot` | `source` |
 
 ## Minimal JSON Examples
 
-All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and render directly:
+All 34 examples below match `docs/json.md`, pass `validate_chart_json`, and render directly:
 
 - `bar`: `{"title_text":"Visits","radius":3,"x_axis_data":["Mon","Tue","Wed"],"series_list":[{"name":"Email","data":[120,132,101],"label_show":true},{"name":"Search","data":[220,182,191],"category":"line"}]}`
 - `box_plot`: `{"x_axis_data":["Mon","Tue"],"box_series":[{"name":"Latency","data":[[655,850,940,980,1175],[672,800,845,885,1012]]}]}`
@@ -125,6 +147,7 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 - `calendar`: `{"start_date":"2024-01-01","end_date":"2024-03-31","data":[["2024-01-05",3],["2024-02-10",7],["2024-03-21",5]]}`
 - `candlestick`: `{"x_axis_data":["2024-10-24","2024-10-25","2024-10-28"],"series_list":[{"name":"MA5","data":[20,34,10,38,40,35,30,50,31,38,33,44]}]}`
 - `chord`: `{"link_gradient":true,"links":[{"source":"Asia","target":"Europe","value":60},{"source":"Asia","target":"Americas","value":45},{"source":"Europe","target":"Americas","value":50}]}`
+- `dot`: `{"title_text":"Request Flow","source":"digraph {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fillcolor=\"#eef2ff\"];\n  Client -> Gateway [label=\"HTTPS\"];\n  Gateway -> Database [label=\"SQL\"];\n}"}`
 - `funnel`: `{"series_label_position":"inside","series_list":[{"name":"Show","data":[100]},{"name":"Click","data":[80]},{"name":"Order","data":[20]}]}`
 - `gantt`: `{"now":"2024-03-19","tasks":[{"name":"Research","category":"Plan","start":"2024-03-04","end":"2024-03-08","progress":1},{"name":"Design","category":"Build","start":"2024-03-07","end":"2024-03-22","progress":0.6},{"name":"Sign-off","category":"Build","start":"2024-03-22"},{"name":"Launch","category":"Plan","start":"2024-03-25","end":"2024-03-29"}]}`
 - `gauge`: `{"min":0,"max":100,"value_formatter":"{c}%","series_list":[{"name":"CPU","data":[72]}]}`
@@ -143,18 +166,21 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 - `radar`: `{"indicators":[{"name":"Sales","max":6500},{"name":"Marketing","max":16000},{"name":"Support","max":30000}],"series_list":[{"name":"Budget","data":[4200,3000,20000]},{"name":"Spending","data":[5000,14000,28000]}]}`
 - `sankey`: `{"link_gradient":true,"links":[{"source":"Coal","target":"Electricity","value":25},{"source":"Gas","target":"Electricity","value":15},{"source":"Electricity","target":"Homes","value":30},{"source":"Electricity","target":"Industry","value":10}]}`
 - `scatter`: `{"series_symbol_sizes":[6,6],"series_list":[{"name":"Female","data":[161.2,51.6,167.5,59,159.5,49.2]},{"name":"Male","data":[174,65.6,175.3,71.8,193.5,80.7]}]}`
+- `stat`: `{"items":[{"label":"Orders","value":3204,"delta":12.5,"sparkline":[3,4,3.5,5,6]},{"label":"Latency","value":182,"unit":"ms","delta":-8.1}]}`
 - `sunburst`: `{"inner_radius":30,"series_data":[{"name":"Grandpa","children":[{"name":"Uncle Leo","value":15},{"name":"Father","children":[{"name":"Me","value":5},{"name":"Brother","value":1}]}]}]}`
 - `table`: `{"title_text":"NASDAQ","data":[["Name","Price","Change"],["Datadog Inc","97.32","-7.49%"],["Hashicorp Inc","28.66","-9.25%"]],"text_aligns":["left","center","right"],"body_font_weight":"bold","cell_styles":[{"indexes":[1,2],"font_color":"#fff","background_color":"#2d7c2b"}]}`
 - `theme_river`: `{"x_axis_data":["Jan","Feb","Mar","Apr"],"series_list":[{"name":"News","data":[10,25,18,30]},{"name":"Sport","data":[15,12,22,16]}]}`
+- `timeline`: `{"periods":[{"label":"2024 Q1","events":["Beta"]},{"label":"2024 Q2","events":["GA","1k users"]}]}`
 - `tree`: `{"orient":"TB","series_data":[{"name":"root","children":[{"name":"a","children":[{"name":"a1"},{"name":"a2"}]},{"name":"b"}]}]}`
 - `treemap`: `{"series_data":[{"name":"Docs","children":[{"name":"Guides","value":6},{"name":"API","value":4}]},{"name":"Media","value":5}]}`
 - `waterfall`: `{"x_axis_data":["Revenue","Cost","Tax","Profit"],"data":[[900,false],[-345,false],[-108,false],[0,true]]}`
+- `word_cloud`: `{"rotation_angles":[0,0,-90],"words":[{"name":"Rust","value":95},{"name":"SVG","value":76},{"name":"Mermaid","value":64},{"name":"Schema","value":52},{"name":"Themes","value":41}]}`
 
 ## Error Format & Self-Correction Loop
 
-- `Error::code(&self)` returns a stable category string: `"params"`, `"json"`, `"font_not_found"`, `"parse_font"`, `"mermaid"` (`mermaid` feature), and `"image_size"` / `"image_raw"` / `"svg_parse"` / `"image_encode"` (`raster` feature).
+- `Error::code(&self)` returns a stable category string: `"params"`, `"json"`, `"font_not_found"`, `"parse_font"`, `"mermaid"` (`mermaid` feature), `"dot"` (`dot` feature), and `"image_size"` / `"image_raw"` / `"svg_parse"` / `"image_encode"` (`raster` feature).
 - `validate_chart_json` / `validate_chart_json_with_limits` collect up to 50 `ValidationIssue` entries in one pass (`serde::Serialize`):
-  - `code`: `"unknown_field"` | `"invalid_type"` | `"invalid_enum"` | `"out_of_range"` | `"invalid_color"` | `"unknown_theme"` | `"unknown_map"` | `"missing_required"` | `"limit_exceeded"` | `"mermaid_syntax"`
+  - `code`: `"unknown_field"` | `"invalid_type"` | `"invalid_enum"` | `"out_of_range"` | `"invalid_color"` | `"unknown_theme"` | `"unknown_map"` | `"missing_required"` | `"limit_exceeded"` | `"mermaid_syntax"` | `"dot_syntax"`
   - `path`: dotted/indexed path (e.g. `"series_list[0].lable_show"`, `"child_charts[1].width"`, or `""` for root)
   - `message`: human-readable message (identical to `Error::Params`)
   - `expected` (optional): allowed values, type, or bound
@@ -165,7 +191,7 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 ## Server Deployment & Output Formats
 
 - **Output format (`svg` vs `png`)**: many MCP clients cannot display raw SVG inline. Expose `format?: "svg" | "png"` (default `"png"` when the `png` feature is enabled), rasterize via `svg_to_png(&svg)`, and return PNG as MCP `image` content (base64) or SVG as `text` / resource.
-- **Resource bounds**: always render untrusted requests via `render_chart_from_value_with_limits` / `render_chart_from_json_with_limits` with `RenderLimits` (defaults: `max_json_bytes: 1 MiB`, `max_canvas_side: 8192`, `max_data_points: 100_000`, `max_mermaid_source: 64 KiB`).
+- **Resource bounds**: always render untrusted requests via `render_chart_from_value_with_limits` / `render_chart_from_json_with_limits` with `RenderLimits` (defaults: `max_json_bytes: 1 MiB`, `max_canvas_side: 8192`, `max_data_points: 100_000`, `max_mermaid_source: 64 KiB`, `max_dot_source: 64 KiB`).
 - **Fonts & CJK**: unregistered `font_family` names are NOT rejected — they remain in the SVG while text width measurement silently falls back to `"Roboto"`. Load CJK fonts at server startup with `add_fonts(&[...])`, expose `get_font_families()` via `charts://fonts`, and optionally patch `properties.font_family.enum` in returned schemas.
 - **Named GeoJSON maps**: preload maps once at startup with `register_geo_json(name, geojson)` so models pass `"geo_json": "<name>"` instead of giant polygons (China province/city GeoJSON files live under `asset/geo/china/` in the repository, excluded from the published crate).
 - **Async HTTP isolation**: chart rendering and PNG rasterization are synchronous CPU tasks; run them inside `tokio::task::spawn_blocking` with a request timeout, and set `allow_links = false` on untrusted Mermaid diagrams.
@@ -185,13 +211,13 @@ Recommended MCP **Resources**: `charts://themes` (`list_themes()`), `charts://fo
 
 ## Chart Types & Themes
 
-### 30 Type Names (`list_chart_types()`)
+### 34 Type Names (`list_chart_types()`)
 
 - Cartesian & statistical: `bar`, `horizontal_bar`, `line`, `scatter`, `candlestick`, `histogram`, `box_plot`, `waterfall`, `theme_river`, `parallel`.
 - Part-to-whole & radial: `pie`, `polar_bar`, `radar`, `funnel`, `gauge`, `bullet`, `sunburst`, `treemap`.
-- Relational, hierarchy & matrix: `sankey`, `chord`, `graph`, `tree`, `heatmap`, `calendar`, `gantt`, `table`.
+- Relational, hierarchy & matrix: `sankey`, `chord`, `graph`, `tree`, `heatmap`, `calendar`, `gantt`, `table`, `stat`, `timeline`, `word_cloud`.
 - Geospatial & flow: `map` (GeoJSON choropleth), `lines` (origin-destination flows, optional GeoJSON underlay).
-- Composition & diagrams: `multi` (`MultiChart`, stacks or positions multiple `child_charts` with optional `align_plots`), `mermaid` (requires `mermaid` feature).
+- Composition & diagrams: `multi` (`MultiChart`, stacks or positions multiple `child_charts` with optional `align_plots`), `mermaid` (requires `mermaid` feature), `dot` (requires `dot` feature).
 
 ### 10 Built-in Themes (`list_themes()`)
 
@@ -199,14 +225,14 @@ Recommended MCP **Resources**: `charts://themes` (`list_themes()`), `charts://fo
 
 ## Mermaid Specification (`features = ["mermaid"]`)
 
-### 13 Canonical Diagrams (`supported_diagrams`) & 7 Aliases (`diagram_aliases`)
+### 19 Canonical Diagrams (`supported_diagrams`) & 10 Aliases (`diagram_aliases`)
 
-- Canonical (`supported_diagrams`): `flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`.
-- Aliases (`diagram_aliases`): `graph` -> `flowchart`, `stateDiagram` -> `stateDiagram-v2`, `classDiagram-v2` -> `classDiagram`, `sankey` -> `sankey-beta`, `xychart` -> `xychart-beta`, `radar` -> `radar-beta`, `treemap` -> `treemap-beta`.
+- Canonical (`supported_diagrams`): `flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`, `timeline`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`.
+- Aliases (`diagram_aliases`): `graph` -> `flowchart`, `stateDiagram` -> `stateDiagram-v2`, `classDiagram-v2` -> `classDiagram`, `sankey` -> `sankey-beta`, `xychart` -> `xychart-beta`, `radar` -> `radar-beta`, `treemap` -> `treemap-beta`, `packet` -> `packet-beta`, `block` -> `block-beta`, `architecture` -> `architecture-beta`.
 
 ### Explicitly Unsupported Diagrams (`unsupported_diagrams`)
 
-Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, `journey`, `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment`, `architecture-beta`, `kanban`, `packet-beta`, `block-beta`, `requirementDiagram`, `zenuml`.
+Do not generate these — they return `Error::Mermaid`: `journey`, `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment`, `requirementDiagram`, `zenuml`.
 
 ### Flowchart v11 `@{ shape, label }` Names (`v11_shapes`)
 
@@ -214,12 +240,12 @@ Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, 
 
 ### Supported Frontmatter / `%%{init}%%` Keys (`init_config_keys`)
 
-`theme` (`dark`, `forest`, `default`/`base`/`neutral`), `fontFamily`, `fontSize`, `flowchart.curve` (`step`/orthogonal default, `basis`/`smooth`, `linear`), `flowchart.nodeSpacing`, `flowchart.rankSpacing`, `sequence.mirrorActors`, `sequence.showSequenceNumbers`, `xyChart.showLegend`.
+`theme` (`dark`, `forest`, `default`/`base`/`neutral`), `themeVariables`, `fontFamily`, `fontSize`, `flowchart.curve` (`step`/orthogonal default, `basis`/`smooth`, `linear`), `flowchart.nodeSpacing`, `flowchart.rankSpacing`, `sequence.mirrorActors`, `sequence.showSequenceNumbers`, `xyChart.showLegend`, `look` (`classic`/`handDrawn`), `handDrawnSeed`.
 
 ### Key Mermaid Features & Limitations
 
-- Supported: default orthogonal rounded edge routing with side ports (`flowchart`, `stateDiagram-v2`, `classDiagram`, `erDiagram`); per-subgraph `direction` (when isolated from outer node edges); `accTitle` / `accDescr` SVG `<title>`/`<desc>` + ARIA attributes; `click` links with protocol allowlist (`http://`, `https://`, `mailto:`, relative; disable via `allow_links: false`); multiline Markdown strings (`` "`...`" ``); nested subgraphs, `classDef`/`class`/`style`; sequence `create`/`destroy`, `box`, `autonumber`; gantt `excludes`/`includes`/`vert`.
-- Limitations: subgraph-level `direction` inside flowcharts is ignored when an edge directly connects an inner node to the outside (matching Mermaid); `themeVariables` color overrides are not supported (only `fontFamily` and `fontSize`); no HTML `<foreignObject>` (HTML tags stripped to plain SVG text); Font Awesome icons (`fa:fa-*`) are stripped; JS `click` callbacks are ignored; rough/hand-drawn look mode is not supported.
+- Supported: default orthogonal rounded edge routing with side ports (`flowchart`, `stateDiagram-v2`, `classDiagram`, `erDiagram`); per-subgraph `direction` (when isolated from outer node edges); `themeVariables` color & palette customization (with `theme: base` auto-derivation and JSON `"theme_variables"` overrides); `accTitle` / `accDescr` SVG `<title>`/`<desc>` + ARIA attributes; `click` links with protocol allowlist (`http://`, `https://`, `mailto:`, relative; disable via `allow_links: false`); multiline Markdown strings (`` "`...`" ``); nested subgraphs, `classDef`/`class`/`style`; sequence `create`/`destroy`, `box`, `autonumber`; gantt `excludes`/`includes`/`vert`; hand-drawn sketch look mode (`look: handDrawn`, `handDrawnSeed`, or JSON `"sketch"` on any chart).
+- Limitations: subgraph-level `direction` inside flowcharts is ignored when an edge directly connects an inner node to the outside (matching Mermaid); no HTML `<foreignObject>` (HTML tags stripped to plain SVG text); Font Awesome icons (`fa:fa-*`) are stripped; JS `click` callbacks are ignored; per-shape sketch hachure fills are not yet supported.
 
 ## Docs
 
@@ -230,7 +256,7 @@ Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, 
 - [User Guide (Chinese)](./docs/guide-zh.md): 使用指南（中文）.
 - [JSON Reference](./docs/json.md): Complete key-by-key reference for every chart type, types, defaults, and examples.
 - [JSON Reference (Chinese)](./docs/json-zh.md): JSON 参数参考（中文）.
-- [Gallery](./docs/gallery.md): Visual catalog of all 28 chart types, `MultiChart`, and Mermaid diagrams.
+- [Gallery](./docs/gallery.md): Visual catalog of all 30 chart types, `MultiChart`, and Mermaid diagrams.
 - [Themes](./theme.md): Preview of all 10 built-in themes.
 - [Mermaid Architecture & Design](./docs/mermaid-design.md): Pure-Rust Mermaid engine architecture, layout engines, and adapter design.
 - [Mermaid Issues & Roadmap](./docs/mermaid-issues.md): Known Mermaid edge cases, resolved issues, and compatibility tracker.
@@ -267,10 +293,14 @@ a word of explanation, fonts and output. Every JSON key is listed in the
   [density contours](#density-contours),
   [histogram](#histogram), [polar bar](#polar-bar-chart),
   [chord](#chord-chart), [gantt](#gantt-chart), [map](#map-chart),
-  [lines](#lines-chart), [bullet](#bullet-chart),
+  [lines](#lines-chart), [bullet](#bullet-chart), [stat](#stat-chart),
+  [timeline](#timeline-chart), [violin](#violin-plot),
+  [slope chart](#slope-chart-and-endpoint-labels),
+  [word cloud](#word-cloud),
   [sparklines in a table](#sparklines-in-a-table),
   [charts one above the other](#charts-one-above-the-other),
   [Mermaid diagrams](#mermaid-diagrams)
+- [Command line](#command-line)
 - [Fonts](#fonts)
 - [Development](#development)
 
@@ -867,6 +897,30 @@ GeoJSON that comes with the options — the library has no map data of its own:
 
 In Rust: `MapChart::new(MapRegion::from_geo_json(text, "name")?, data)`.
 
+**Geo scatter and bubble overlay.** Add `points` (`MapPoint`) to plot
+`(longitude, latitude)` markers over the map regions (or on their own without
+`geo_json`). Point `value` scales bubble area between `point_min_size` and
+`point_max_size`, `category` groups points in the top legend using the theme
+palette, and `point_label_show` draws non-overlapping labels:
+
+<p align="center">
+  <img src="../asset/image/map-bubble.png" width="75%" alt="Geo bubble overlay on a choropleth map">
+</p>
+
+```rust
+use charts_rs::{MapChart, MapPoint};
+
+let mut chart = MapChart::new(vec![], vec![]);
+chart.point_label_show = true;
+chart.points = vec![
+    MapPoint::new("Core A", 110.2, 29.7, 760.0),
+    MapPoint::new("Edge B", 102.2, 25.5, 210.0),
+];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<circle"));
+assert!(svg.contains("Core A"));
+```
+
 **Named map registry (HTTP / MCP servers).** Instead of sending large GeoJSON
 documents on every JSON request, preload them once at startup with
 `register_geo_json` and reference them by name (`list_geo_json()` lists
@@ -981,6 +1035,135 @@ them the chart for a report of KPIs.
 In Rust: `BulletChart::new(vec![("CPU", 72.0, 80.0).into()])` — a name, a
 value and a target; a `Bullet` has the bands, the scale and a color as well.
 
+### Stat chart
+
+A `StatChart` shows headline KPIs as a row or grid of cards, each pairing a
+label and large formatted figure with a directional change badge and an optional
+sparkline. Leave `height` out and the chart sizes itself vertically to fit its
+card rows; swap `up_color` and `down_color` for red-up / green-down
+conventions.
+
+<p align="center">
+  <img src="../asset/image/stat.png" width="80%" alt="Four KPI cards">
+</p>
+
+```json
+{
+  "items": [
+    {"label": "Revenue", "value_text": "$128.4K", "delta": 6.2, "delta_label": "vs yesterday", "sparkline": [92, 98, 105, 101, 114, 121, 128]},
+    {"label": "Orders", "value": 3204, "delta": 12.5, "sparkline": [2400, 2650, 2520, 2890, 3010, 3120, 3204]}
+  ]
+}
+```
+
+In Rust: `StatChart::new(vec![("Orders", 3204.0).into()])` builds a chart from
+labels and values; set `delta`, `unit`, `value_text`, or `sparkline` on each
+`StatItem`.
+
+### Timeline chart
+
+A `TimelineChart` arranges time periods horizontally with colored section
+bands and vertically stacked event cards beneath the axis. Long event labels
+wrap automatically up to `event_max_lines` and ellipsize, and omitting
+`height` sizes the canvas vertically to fit all cards.
+
+<p align="center">
+  <img src="../asset/image/timeline.png" width="80%" alt="Product roadmap timeline">
+</p>
+
+```json
+{
+  "periods": [
+    {"label": "2024 Q1", "section": "Launch", "events": ["Beta"]},
+    {"label": "2024 Q2", "section": "Launch", "events": ["GA", "1k users"]}
+  ]
+}
+```
+
+In Rust: `TimelineChart::new(vec![("2024", vec!["Beta"]).into()])` creates a
+timeline from period labels and events; set `section` or `color` on each
+`TimelinePeriod` to group milestones visually.
+
+### Violin plot
+
+`BoxPlotChart` draws mirrored 1D Gaussian kernel density violins when given
+raw per-category samples via `violin_series` (`ViolinSeries`), or when
+`"box_style": "violin"` is set on `box_series`:
+
+<p align="center">
+  <img src="../asset/image/box-plot-violin.png" width="75%" alt="API latency violin plot">
+</p>
+
+```rust
+use charts_rs::{BoxPlotChart, ViolinSeries};
+
+let chart = BoxPlotChart::new_violin(
+    vec![ViolinSeries::new(
+        "Latency",
+        vec![vec![12.0, 14.0, 15.0, 18.0, 40.0, 42.0]],
+    )],
+    vec!["Search".to_string()],
+);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<polygon"));
+```
+
+Set `"inner_box_show": false` to hide the inner IQR bar and median dot, or
+`"bandwidth"` (in axis units) to override Silverman's rule of thumb.
+
+### Slope chart and endpoint labels
+
+Setting `"end_label": "both"` (or `"end"` / `"start"`) on a `LineChart` labels
+series directly next to their first and/or last points, turning a two-column
+line chart into a slope chart with automatic vertical overlap avoidance:
+
+<p align="center">
+  <img src="../asset/image/line-slope.png" width="75%" alt="Cloud database share slope chart">
+</p>
+
+```rust
+use charts_rs::{EndLabelPosition, LineChart};
+
+let mut chart = LineChart::new(
+    vec![
+        ("PostgreSQL", vec![38.0, 49.0]).into(),
+        ("MySQL", vec![34.0, 26.0]).into(),
+    ],
+    vec!["2023".to_string(), "2025".to_string()],
+);
+chart.end_label = EndLabelPosition::Both;
+chart.end_label_formatter = Some("{a} {c}%".to_string());
+chart.y_axis_hidden = true;
+chart.legend.show = Some(false);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("PostgreSQL 49%"));
+```
+
+### Word cloud
+
+`WordCloudChart` places weighted terms along a deterministic Archimedean spiral
+without overlaps (`seed` pins layout repeatability, `rotation_angles` mixes
+horizontal and rotated labels, and mixed CJK + Latin strings share the same
+collision solver):
+
+<p align="center">
+  <img src="../asset/image/word-cloud.png" width="75%" alt="Rust and AI systems word cloud">
+</p>
+
+```rust
+use charts_rs::{WordCloudChart, WordCloudItem};
+
+let mut chart = WordCloudChart::new(vec![
+    WordCloudItem::new("Rust", 100.0),
+    WordCloudItem::new("SVG", 78.0),
+    WordCloudItem::new("Mermaid", 64.0),
+    WordCloudItem::new("Schema", 48.0),
+]);
+chart.rotation_angles = vec![0.0, -90.0];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("Rust"));
+```
+
 ### Sparklines in a table
 
 A cell of a `TableChart` that is an array of numbers is a sparkline: a
@@ -1049,13 +1232,74 @@ below those. The bars of the volumes and of the MACD are red or green with
 the day (`colors` of a series, a color for each bar), and the first color
 of the palette, that of the candles and the bars in the legend, is a grey.
 
+### Grid layout
+
+Set `columns` on a `MultiChart` to arrange its children in a declarative grid
+with optional `width`, `row_gap`, and `column_gap`, while each child can span
+multiple columns or rows via `col_span` and `row_span`. Grid cells override each
+child's `width`, `align_plots` is ignored, children with explicit `x` or `y` stay
+at their fixed positions, and Mermaid diagrams wider than their cells overflow
+without scaling.
+
+<p align="center">
+  <img src="../asset/image/multi-grid.png" width="75%" alt="Multi chart arranged in a two-column grid">
+</p>
+
+```json
+{
+  "columns": 2,
+  "width": 900,
+  "gap": 12,
+  "child_charts": [
+    {"type": "line", "col_span": 2, "height": 260, "x_axis_data": ["Mon", "Tue", "Wed"],
+     "series_list": [{"name": "Web", "data": [120, 182, 191]}]},
+    {"type": "pie", "height": 280, "series_list": [{"name": "Search", "data": [45]}, {"name": "Direct", "data": [28]}]},
+    {"type": "bar", "height": 280, "x_axis_data": ["N", "S"], "series_list": [{"name": "Orders", "data": [180, 240]}]}
+  ]
+}
+```
+
+### Hand-drawn sketch mode
+
+Set `"sketch": true` (or `{"roughness": 1.1, "seed": 7}`) in JSON, or assign
+`chart.sketch = Some(SketchConfig::default())` in Rust, to render charts,
+tables, `MultiChart` compositions, and Mermaid diagrams with deterministic
+hand-drawn strokes and subtly sketched outlines:
+
+<p align="center">
+  <img src="../asset/image/bar-sketch.png" width="60%" alt="Hand-drawn mixed bar and line chart">
+</p>
+
+```rust
+use charts_rs::{BarChart, SketchConfig};
+
+let mut chart = BarChart::new(
+    vec![("Visits", vec![120.0, 185.0, 160.0]).into()],
+    vec!["Mon".into(), "Tue".into(), "Wed".into()],
+);
+chart.sketch = Some(SketchConfig {
+    roughness: 1.1,
+    seed: 7,
+    font_family: None,
+});
+let svg = chart.svg().unwrap();
+assert!(svg.starts_with("<svg"));
+```
+
+- **Inheritance & opt-out**: `MultiChart` propagates its `sketch` setting to
+  children that do not explicitly configure or disable (`"sketch": false`) it.
+- **Mermaid `look: handDrawn`**: inside Mermaid YAML frontmatter or
+  `%%{init}%%`, set `look: handDrawn` (with optional `handDrawnSeed`); an
+  explicit `"sketch": false` in JSON opts back out to crisp geometry.
+
 ### Mermaid diagrams
 
 Enable the optional `mermaid` feature in `Cargo.toml` to render Mermaid diagrams
 (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`,
 `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`,
-`pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`, and
-`treemap-beta` / `treemap`) to pure SVG without a browser:
+`pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`,
+`treemap-beta` / `treemap`, `timeline`, `packet-beta` / `packet`, `kanban`,
+`gitGraph`, `block-beta` / `block`, and `architecture-beta` / `architecture`) to pure SVG without a browser:
 
 ```toml
 [dependencies]
@@ -1103,19 +1347,29 @@ let _themed_svg = chart.svg().unwrap();
 ```
 
 - **Auto-sizing & scaling**: `flowchart`, `sequenceDiagram`, `stateDiagram`,
-  `classDiagram`, `erDiagram`, and `mindmap` size automatically to fit the
+  `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, and `architecture-beta` size automatically to fit the
   diagram when `width` and `height` are `0.0`; setting either scales
   proportionally via `viewBox`.
 - **Validation & diagnostics**: `mermaid_validate(source)` runs preprocessing,
   syntax parsing, and semantic checks (such as Sankey cycle detection and
-  all-zero Pie validation) across all 13 diagram types, returning line-numbered
+  all-zero Pie validation) across all 19 diagram types, returning line-numbered
   `Error::Mermaid` diagnostics with typo suggestions (e.g. `stateDiagram-v3` ->
   `stateDiagram-v2`, or `->>` inside a flowchart).
 - **Frontmatter & `%%{init}%%` config passthrough**: supports `title`,
-  `config.theme`, `config.fontFamily`, `config.flowchart.{curve, nodeSpacing,
-  rankSpacing}` (`basis` / `linear` / `step`), `config.sequence.{mirrorActors,
-  showSequenceNumbers}`, and `config.xyChart.showLegend`. Explicit Rust / JSON
-  API options take precedence over frontmatter and `%%{init}%%`.
+  `config.theme` (`base` / `default` / `neutral` / `dark` / `forest`),
+  `config.themeVariables` (`primaryColor`, `primaryTextColor`,
+  `primaryBorderColor`, `secondaryColor`, `tertiaryColor`, `lineColor`,
+  `textColor`, `titleColor`, `background`, `darkMode`, `clusterBkg`,
+  `clusterBorder`, `edgeLabelBackground`, `noteBkgColor`, `noteBorderColor`,
+  `noteTextColor`, plus `pie1`–`pie12`, `git0`–`git7`, `cScale0`–`cScale11`,
+  `actor*`, `quadrant*`), `config.fontFamily`, `config.fontSize`, `config.look`
+  (`handDrawn` / `classic`), `config.handDrawnSeed`,
+  `config.flowchart.{curve, nodeSpacing, rankSpacing}` (`basis` / `linear` /
+  `step`), `config.sequence.{mirrorActors, showSequenceNumbers}`, and
+  `config.xyChart.showLegend`. When `theme: base` is used or only `primaryColor`
+  is set, borders, headers, cluster fills, and WCAG contrast-safe node text are
+  derived automatically; explicit Rust (`chart.theme_variables`) and JSON
+  (`"theme_variables"`) options take precedence over frontmatter and `%%{init}%%`.
 - **Edge routing**: flowchart, state, class and ER edges default to orthogonal
   routes with rounded corners. Edges leave and enter nodes through the sides
   facing the layout direction and are spread evenly along flat sides.
@@ -1142,6 +1396,119 @@ let _themed_svg = chart.svg().unwrap();
   markers.
 - **Composition**: `MermaidChart` implements [`Chart`](https://docs.rs/charts-rs)
   and can be composed inside `MultiChart` (`"type": "mermaid"`).
+
+### Graphviz DOT diagrams
+
+Enable the optional `dot` feature in `Cargo.toml` to validate and render Graphviz DOT diagrams (`digraph` via layered Sugiyama layout and `graph` / `layout=neato|circo` via force-directed or circular layout) with zero external binaries:
+
+```toml
+[dependencies]
+charts-rs = { version = "2", features = ["dot"] }
+```
+
+```rust
+# #[cfg(feature = "dot")]
+# {
+use charts_rs::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
+
+let src = r##"
+digraph Architecture {
+  rankdir=LR;
+  node [shape=box, style="rounded,filled", fillcolor="#eef2ff"];
+  Client -> Gateway [label="HTTPS"];
+  Gateway -> Database [label="SQL"];
+}
+"##;
+
+dot_validate(src).unwrap();
+let svg = dot_to_svg(src).unwrap();
+assert!(svg.starts_with("<svg"));
+
+let dark_svg = dot_to_svg_with_theme(src, "dark").unwrap();
+assert!(dark_svg.starts_with("<svg"));
+
+let mut chart = DotChart::new(src);
+chart.allow_links = true; // opt in if emitting safe URL/href links
+assert!(chart.svg().unwrap().starts_with("<svg"));
+# }
+```
+
+- **DOT coverage**: supports `strict`, `digraph` (`->`) and `graph` (`--`), scoped `graph`/`node`/`edge` default attributes, nested `subgraph cluster_*`, `rank=same|min|max|source|sink`, `record`/`Mrecord` and HTML `<table ...>` port anchors (`node:port[:compass]`), CSS/X11/HSV colors, contrast-safe labels, and `splines=ortho|spline|polyline|line|none`.
+- **Safe links**: unlike Mermaid `click` links, DOT `URL`/`href` hyperlinks default to disabled (`allow_links = false`); set `allow_links = true` to wrap nodes/clusters in allowlisted `<a href="...">` links.
+
+## Command line
+
+Install the standalone `charts-rs` binary (requires no Node.js or headless browser):
+
+```sh
+cargo install charts-rs --features cli
+```
+
+Common tasks — rendering Mermaid diagrams, JSON charts, piping over stdin/stdout, and validating in CI:
+
+```sh
+# Render a Mermaid file to a 2x scaled PNG with the dark theme
+charts-rs -i flow.mmd -o flow.png -t dark -s 2
+
+# Render a JSON chart document ("type": "bar", etc.) to SVG
+charts-rs -i chart.json -o chart.svg
+
+# JSON document without a top-level "type" key
+charts-rs -i metrics.json --type line -o metrics.png
+
+# Stream Mermaid or JSON from stdin to stdout
+cat a.mmd | charts-rs -i - -o - > a.svg
+
+# Validate one or more inputs without writing files (prints line numbers on error)
+charts-rs --check docs/*.mmd
+```
+
+Run `charts-rs --help` for the full flag list (`-i`/`--input`, `-o`/`--output`, `-e`/`--outputFormat`, `--type`, `--check`, `-t`/`--theme`, `-w`/`--width`, `-H`/`--height`, `-b`/`--backgroundColor`, `-s`/`--scale`, `-c`/`--configFile`, `--font`, `--font-family`, `-q`/`--quiet`, `--list-types`, `--list-themes`).
+
+- **Input & output detection**: `.mmd`/`.mermaid` files are treated as Mermaid; `.dot`/`.gv` files as Graphviz DOT; `.json` files as JSON (`--type` sets the chart type when the document has no `"type"` key); `-` (stdin) and unknown extensions parse as JSON when trimmed text starts with `{`, as DOT when the first non-comment statement matches `[strict] digraph` or `[strict] graph [id]? {`, and otherwise as Mermaid. Without `-o`, files write to `<input>.<ext>` (such as `flow.mmd.svg`), while stdin writes to stdout. Output format comes from `-e` first, then the extension of `-o` (`.svg`, `.png`, `.jpg`/`.jpeg`, `.webp`, `.avif`).
+- **Option precedence**: `-c` config object < input document < CLI flags. Top-level CLI overrides (`-t`, `-w`, `-H`, `-b`/`--backgroundColor`, `--font-family`) work for every `charts-rs` chart type as well as Mermaid.
+- **Exit status**: `0` on success, `1` on invalid input, validation failure, render error or IO error, and `2` on CLI usage errors.
+- **Differences from `mmdc`**: `-t`/`--theme` selects `charts-rs` themes (`--list-themes`), with `default` mapped to `light`; `-c` merges `charts-rs` JSON chart options rather than Mermaid JS config (use YAML frontmatter or `%%{init}%%` inside `.mmd` files for Mermaid settings); `--watch`, prebuilt binaries / Homebrew / Docker, `-C` CSS, `-p` puppeteer config, and PDF output are not included.
+
+### Markdown documents
+
+Passing a `.md` or `.markdown` input scans fenced code blocks tagged with `mermaid` (when compiled with the `mermaid` feature), `dot` or `graphviz` (when compiled with the `dot` feature), `charts-rs`, or `chart` (JSON documents with a top-level `"type"` key). Other languages and outer nested fences (such as a four-backtick block containing a triple-backtick example) are left untouched:
+
+```sh
+# Render chart blocks to content-hashed SVG files next to out/README.md
+charts-rs -i README.md -o out/
+
+# Put raster PNG images in out/img/ (relative to the output Markdown file)
+charts-rs -i README.md -o out/ -a img -e png
+
+# Embed rendered SVGs inline in the output Markdown, or write inline SVG to stdout
+charts-rs -i README.md --inline -o README.rendered.md
+charts-rs -i README.md -o - > README.rendered.md
+
+# Validate every chart block in Markdown files with absolute line numbers
+charts-rs --check docs/*.md
+```
+
+- **Caching & output**: external filenames are `<chart_type>-<hash>.<ext>`, hashed from the chart type, resolved options, and library version. If an image file already exists at the destination path, rendering is skipped (`cached`). To avoid accidental data loss, `-o` refuses to overwrite the input Markdown file.
+- **Per-block error handling**: invalid blocks do not abort processing; each failing block is kept verbatim preceded by an HTML diagnostic comment (`<!-- charts-rs: line N: ... -->`) and reported with its 1-based line number in the Markdown file, exiting with status `1`.
+
+From Rust without performing filesystem IO, call [`render_markdown`](https://docs.rs/charts-rs):
+
+```rust
+use charts_rs::{MarkdownOptions, render_markdown};
+
+let md = r#"
+# Report
+
+~~~charts-rs
+{"type": "bar", "series_list": [{"name": "A", "data": [10, 20]}], "x_axis_data": ["X", "Y"]}
+~~~
+"#;
+
+let out = render_markdown(md, &MarkdownOptions::default());
+assert!(out.issues.is_empty());
+assert!(out.markdown.contains("<svg"));
+```
 
 ## Fonts
 
@@ -1197,7 +1564,7 @@ Every chart can be created from a JSON document with its `from_json`, e.g. `BarC
 
 - [Value types](#value-types)
 - [Common options](#common-options)
-- Charts: [Bar](#bar), [Horizontal bar](#horizontal-bar), [Line](#line), [Pie](#pie), [Radar](#radar), [Scatter](#scatter), [Candlestick](#candlestick), [Table](#table), [Heatmap](#heatmap), [Funnel](#funnel), [Waterfall](#waterfall), [Calendar](#calendar), [Gauge](#gauge), [Bullet](#bullet), [Treemap](#treemap), [Box plot](#box-plot), [Sunburst](#sunburst), [Sankey](#sankey), [Tree](#tree), [Graph](#graph), [Parallel](#parallel), [Theme river](#theme-river), [Histogram](#histogram), [Polar bar](#polar-bar), [Chord](#chord), [Gantt](#gantt), [Lines](#lines), [Map](#map), [Mermaid](#mermaid), [Multi chart](#multi-chart)
+- Charts: [Bar](#bar), [Horizontal bar](#horizontal-bar), [Line](#line), [Pie](#pie), [Radar](#radar), [Scatter](#scatter), [Candlestick](#candlestick), [Table](#table), [Heatmap](#heatmap), [Funnel](#funnel), [Waterfall](#waterfall), [Calendar](#calendar), [Gauge](#gauge), [Bullet](#bullet), [Stat](#stat), [Timeline](#timeline), [Treemap](#treemap), [Box plot](#box-plot), [Sunburst](#sunburst), [Sankey](#sankey), [Tree](#tree), [Graph](#graph), [Parallel](#parallel), [Theme river](#theme-river), [Histogram](#histogram), [Polar bar](#polar-bar), [Chord](#chord), [Gantt](#gantt), [Lines](#lines), [Map](#map), [Word cloud](#word-cloud), [Dot](#dot), [Mermaid](#mermaid), [Multi chart](#multi-chart)
 - [Keys for tools](#keys-for-tools)
 
 ## Value types
@@ -1230,6 +1597,7 @@ These keys are accepted by every chart except the table and the multi chart. A c
 | `y` | number | `0` | Vertical offset of the chart inside the SVG. |
 | `margin` | margin | `5` | Margin around the whole chart. |
 | `font_family` | string | `"Roboto"` | Font family of every text. Unregistered names are not rejected: they stay in the SVG while text width measurement silently falls back to `"Roboto"` (see [Fonts](./guide.md#fonts)). |
+| `background_color` | color | theme | Background color of the chart; `"transparent"` draws no background. |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
 | `empty_text` | string |  | Text shown in the middle of the plot when there is no data to draw. |
 
@@ -1340,6 +1708,7 @@ These keys are accepted by every chart except the table and the multi chart. A c
 | `tooltip_font_weight` | string |  | Font weight of the tooltips, e.g. `"bold"`. None by default. |
 | `texts` | object[] |  | Texts written over the chart, each wherever it is asked for: a copyright line, a watermark. See [`texts[]`](#texts). A theme may have texts as well; these stand in for them. |
 | `animation` | object |  | Animates the chart as it appears; `{}` uses the defaults. Supported by the bar, horizontal bar, line, pie, funnel, sunburst, treemap, sankey, histogram, polar bar and chord charts. |
+| `sketch` | boolean / object | `false` | Draws the chart in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 
 ### `series_list[]`
 
@@ -1472,6 +1841,7 @@ The same two lists as a band: a point has an error bar where both of its bounds 
 <!-- keys: base.texts -->
 <!-- keys: table.texts = base.texts -->
 <!-- keys: mermaid.texts = base.texts -->
+<!-- keys: dot.texts = base.texts -->
 <!-- keys: multi.texts = base.texts -->
 
 A text is placed by its distances from the edges of the chart, in pixels. With a `left` it starts there, with a `right` it ends there, and with neither it is centered; `top` and `bottom` do the same from above and from below. It is written last, over everything else — and over a part of the chart, where it is put on one. A text that is to have room of its own, such as a line of sources below the axis, asks for it with `reserve`.
@@ -1508,6 +1878,20 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 | `easing` | string | `"ease"` | CSS easing function: `ease`, `linear`, `ease-in`, `ease-out`, `ease-in-out`. |
 | `delay` | integer ≥ 0 | `80` | Delay in milliseconds between one element and the next (bars, series, slices, levels). |
 
+### `sketch`
+
+<!-- keys: base.sketch -->
+<!-- keys: table.sketch = base.sketch -->
+<!-- keys: mermaid.sketch = base.sketch -->
+<!-- keys: dot.sketch = base.sketch -->
+<!-- keys: multi.sketch = base.sketch -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `roughness` | number | `1` | Wobble and overshoot multiplier for hand-drawn strokes (`0` disables perturbation). |
+| `seed` | integer ≥ 0 | `42` | Deterministic seed for stroke perturbation. |
+| `font_family` | string |  | Optional font family override applied to chart text elements in sketch mode. |
+
 ## Bar
 
 `BarChart::from_json` — Vertical bars, one group per category of `x_axis_data`. A series with `"category": "line"` is drawn as a line; series with the same `stack` pile up; `y_axis_index` binds a series to the right y axis.
@@ -1518,6 +1902,7 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 |---|---|---|---|
 | `radius` | number |  | Corner radius of the bars. |
 | `series_label_position` | `"top"` / `"inside"` | `"top"` | Where the value labels of the bars go: above their end, or in the middle of the bar, which suits stacked bars (and is the default with `stack_percent`). |
+| `bar_style` | `"bar"` / `"lollipop"` / `"dumbbell"` | `"bar"` | How bar series are drawn: `lollipop` draws a thin stem with a circle head; `dumbbell` draws each series in a category as dots joined by a line and ignores `stack`. Neither `lollipop` nor `dumbbell` plays a grow animation. |
 
 <!-- example: bar -->
 
@@ -1542,6 +1927,7 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `series_label_position` | `"left"` / `"right"` / `"top"` / `"bottom"` / `"inside"` | `"right"` | Where the value labels go; by default to the right of the bars. |
+| `bar_style` | `"bar"` / `"lollipop"` / `"dumbbell"` | `"bar"` | How bar series are drawn: `lollipop` draws a thin stem with a circle head; `dumbbell` draws each series in a category as dots joined by a line and ignores `stack`. Neither `lollipop` nor `dumbbell` plays a grow animation. |
 
 <!-- example: horizontal_bar -->
 
@@ -1557,7 +1943,15 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 
 ## Line
 
-`LineChart::from_json` — Lines over the categories of `x_axis_data`, or over a continuous x axis when `x_axis_values` are given. It has no keys of its own: smooth curves, steps, area fill, markers, mark lines and bands are all [common options](#common-options).
+`LineChart::from_json` — Lines over the categories of `x_axis_data`, or over a continuous x axis when `x_axis_values` are given. Smooth curves, steps, area fill, markers, mark lines and bands are [common options](#common-options). Endpoint series labels (`end_label`) turn two-point or multi-point lines into directly labelled slope charts.
+
+<!-- keys: line -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `end_label` | `"none"` / `"end"` / `"start"` / `"both"` | `"none"` | Draw series labels next to line endpoints: right end only (`"end"`), left start only (`"start"`), or both ends (`"both"` for slope charts). |
+| `end_label_formatter` | string |  | Custom label template for endpoint labels (e.g. `"{a} {c}%"`, supporting `{a}` series name, `{b}` category, `{c}` / `{t}` value). Defaults to `"<series name> <value>"`. |
+| `end_label_avoid_overlap` | boolean | `true` | Vertically separates crowded labels at the same endpoint and draws subtle horizontal/angled leader ticks back to their line ends. |
 
 <!-- example: line -->
 
@@ -1783,6 +2177,7 @@ The same keys as [`y_axis_configs[]`](#y_axis_configs). What they say of the val
 | `cell_styles` | object[] |  | Styles of single cells. |
 | `texts` | object[] |  | Texts written over the table: a copyright line, a watermark. See [`texts[]`](#texts). |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the table in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 
 ### `cell_styles[]`
 
@@ -2022,6 +2417,94 @@ The names are written in the font of the x axis, and the scale below each row in
 }
 ```
 
+## Stat
+
+`StatChart::from_json` — KPI and scorecard cards laid out in a grid, each showing a label, a large value, an optional period-over-period delta badge, and an optional sparkline. It takes no `series_list`. When `height` is left out, the chart sets its height to fit the rows (`natural_height`).
+
+<!-- keys: stat -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `items` | object[] |  | The KPI cards, laid out left-to-right, top-to-bottom. See [`items[]`](#items). |
+| `columns` | integer ≥ 0 | `0` | Number of columns; `0` places all cards in a single row. |
+| `gap` | number | `12` | Gap between cards in pixels. |
+| `card_height` | number | `104` | Target height of each card in pixels when sizing the chart naturally. |
+| `value_formatter` | string | `"{t}"` | Format for `value` using `{c}` (raw) or `{t}` (thousands-grouped) placeholders. |
+| `delta_formatter` | string | `"{c}%"` | Format for the magnitude `|delta|`; a direction triangle indicates the sign. |
+| `up_color` | color | `#3BA272` | Color for positive deltas; swap with `down_color` for red-up / green-down conventions. |
+| `down_color` | color | `#EE6666` | Color for negative deltas. |
+| `card_background_color` | color | theme | Card fill color; defaults to the chart or theme `background_color`. |
+| `card_border_color` | color | theme | Card border color; defaults to the theme's `table_border_color`. |
+| `card_radius` | number | `6` | Corner radius of each card in pixels. |
+| `value_font_size` | number | `28` | Font size of the primary value text in pixels. |
+| `label_font_size` | number | `14` | Font size of the card label and delta row in pixels. |
+| `sparkline_type` | `"line"` / `"bar"` | `"line"` | Style of the optional sparkline drawn in each card. |
+
+### `items[]`
+
+<!-- keys: stat.items -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `label` | string |  | Card title shown at the top-left of the card. |
+| `value` | number |  | Numeric value of the KPI; missing or `null` renders as `"-"`. |
+| `value_text` | string |  | Explicit text shown instead of formatting `value`. |
+| `unit` | string |  | Optional unit appended to the formatted `value` (for example `"ms"` or `"%"`). |
+| `delta` | number |  | Period-over-period change (`> 0` up, `< 0` down, `0` flat). |
+| `delta_label` | string |  | Context text following the formatted delta (for example `"vs yesterday"`). |
+| `sparkline` | number[] |  | Optional inline trend values drawn as a sparkline in the lower-right corner. |
+| `color` | color |  | Color override for the card's value text and sparkline. |
+
+<!-- example: stat -->
+
+```json
+{
+  "items": [
+    {"label": "Orders", "value": 3204, "delta": 12.5, "sparkline": [3, 4, 3.5, 5, 6]},
+    {"label": "Latency", "value": 182, "unit": "ms", "delta": -8.1}
+  ]
+}
+```
+
+## Timeline
+
+`TimelineChart::from_json` — Horizontal milestone timeline placing periods left-to-right across the axis, with optional section bands spanning consecutive periods and event cards stacked vertically beneath each period. It takes no `series_list`. When `height` is left out, the chart sets its height to fit all wrapped event cards (`natural_height`).
+
+<!-- keys: timeline -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `periods` | object[] |  | Time periods arranged left-to-right along the timeline. See [`periods[]`](#periods). |
+| `period_gap` | number | `12` | Horizontal gap between adjacent period columns in pixels. |
+| `event_gap` | number | `8` | Vertical gap between stacked event cards in pixels. |
+| `period_height` | number | `36` | Height of each period header box in pixels. |
+| `period_font_size` | number | `14` | Font size of section bands and period headers in pixels. |
+| `event_font_size` | number | `12` | Font size of event card text in pixels. |
+| `event_max_lines` | integer ≥ 0 | `3` | Maximum wrapped lines per event card before truncating with an ellipsis. |
+| `line_color` | color | theme | Color of the horizontal axis line; defaults to `x_axis_stroke_color`. |
+
+### `periods[]`
+
+<!-- keys: timeline.periods -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `label` | string |  | Period label displayed inside the header box (for example `"2024 Q1"`). |
+| `events` | string[] |  | Milestone descriptions stacked top-to-bottom beneath this period. |
+| `section` | string |  | Optional section name; consecutive periods sharing the same section share a band and palette color. |
+| `color` | color |  | Color override for the period header, axis dot, and event cards. |
+
+<!-- example: timeline -->
+
+```json
+{
+  "periods": [
+    {"label": "2024 Q1", "section": "Launch", "events": ["Beta"]},
+    {"label": "2024 Q2", "section": "Launch", "events": ["GA", "1k users"]}
+  ]
+}
+```
+
 ## Treemap
 
 `TreemapChart::from_json` — Rectangles as large as their values. Every series is one rectangle (the first of its `data`); `series_data` nests them.
@@ -2063,13 +2546,17 @@ The names are written in the font of the x axis, and the scale below each row in
 
 ## Box plot
 
-`BoxPlotChart::from_json` — One box per category of `x_axis_data` and series, from five numbers. The data are in `box_series`, not in `series_list`.
+`BoxPlotChart::from_json` — One box or mirrored kernel-density violin per category of `x_axis_data` and series. Pass five-number summaries in `box_series`, raw sample arrays in `violin_series`, or render `box_series` as violins via `box_style: "violin"`.
 
 <!-- keys: box_plot -->
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `box_series` | object[] |  | The series of boxes; takes the place of `series_list`. |
+| `box_series` | object[] |  | The series of boxes (`[min, q1, median, q3, max]`); takes the place of `series_list`. |
+| `violin_series` | object[] |  | Raw per-category observation arrays drawn as mirrored 1D kernel-density violin contours. |
+| `box_style` | `"box"` / `"violin"` | `"box"` | Rendering style for `box_series`: classic Tukey boxes (`"box"`) or synthesized violin contours (`"violin"`). |
+| `inner_box_show` | boolean | `true` | Draws the whisker spine, inner IQR rectangle, and median dot inside each violin. |
+| `bandwidth` | number > 0 |  | Fixed 1D Gaussian KDE bandwidth in axis units (log exponent units on log axes); omitted uses Silverman's rule of thumb. |
 
 ### `box_series[]`
 
@@ -2080,6 +2567,16 @@ The names are written in the font of the x axis, and the scale below each row in
 | `name` | string |  | Name of the series, shown in the legend. |
 | `index` | integer ≥ 0 |  | Position in the color palette; by default the position of the series. |
 | `data` | [number, number, number, number, number][] |  | One box per category: `[min, q1, median, q3, max]`. |
+
+### `violin_series[]`
+
+<!-- keys: box_plot.violin_series -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Name of the series, shown in the legend. |
+| `index` | integer ≥ 0 |  | Position in the color palette; by default the position of the series. |
+| `data` | number[][] |  | One array of raw observations per category (`null` entries skipped). |
 
 <!-- example: box_plot -->
 
@@ -2539,7 +3036,7 @@ The names are written in the font of the x axis, and the scale below each row in
 
 ## Map
 
-`MapChart::from_json` — A map of regions colored by their values. The regions come with the options, as GeoJSON: the chart has no map data of its own. It takes no `series_list`.
+`MapChart::from_json` — A map of regions colored by their values and/or overlaid with geographic scatter or bubble markers (`points`). The regions come with the options, as GeoJSON: the chart has no map data of its own. It takes no `series_list`.
 
 <!-- keys: map -->
 
@@ -2561,6 +3058,25 @@ The names are written in the font of the x axis, and the scale below each row in
 | `border_width` | number | `1` | Width of the borders of the regions; `0` draws none. |
 | `label_show` | boolean | `false` | Writes the name of every region on it; a name that would run into another one is left out. |
 | `visual_map_show` | boolean | `true` | Shows the scale of the colors beside the map: a bar from the smallest value to the largest, or a swatch for every class. |
+| `points` | object[] |  | Geographic scatter / bubble markers overlaid on top of the regions (or plotted on their own when `geo_json` is omitted). |
+| `point_min_size` | number | `4` | Radius in pixels for the smallest `points` value (and default dot radius when points carry no `value`). |
+| `point_max_size` | number | `20` | Radius in pixels for the largest `points` value when scaling bubble areas. |
+| `point_color` | color |  | Uniform fill color for uncategorized `points` when `point_colors` is not set. |
+| `point_colors` | color[] |  | Two or more colors mapped across finite `points[].value` values from smallest to largest. |
+| `point_label_show` | boolean | `false` | Draws non-overlapping labels beside plotted `points`. |
+| `point_label_formatter` | string |  | Label template for `points` supporting `{a}` (category), `{b}` (point name), and `{c}` / `{t}` (value). Defaults to point `name`. |
+
+### `points[]`
+
+<!-- keys: map.points -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | `""` | Display label and tooltip title for the point. |
+| `coord` | [number, number] |  | Geographic coordinates `[longitude, latitude]` in degrees. |
+| `value` | number |  | Numeric value scaled by bubble area between `point_min_size` and `point_max_size` (and colored via `point_colors` when set). |
+| `color` | color |  | Explicit fill color overriding category and `point_colors`. |
+| `category` | string | `""` | Group name colored from the theme palette and listed in the chart legend. |
 
 <!-- example: map -->
 
@@ -2594,9 +3110,51 @@ The names are written in the font of the x axis, and the scale below each row in
 }
 ```
 
+## Word cloud
+
+`WordCloudChart::from_json` — A deterministic spiral word cloud packing weighted words without overlap. It takes no `series_list` or `x_axis_data`; sizes scale from `words[].value` between `min_font_size` and `max_font_size`.
+
+<!-- keys: word_cloud -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `words` | object[] |  | Words and weights to render in the cloud. See [`words[]`](#words). |
+| `min_font_size` | number | `14` | Font size in pixels for the smallest positive weight. |
+| `max_font_size` | number | `52` | Font size in pixels for the largest weight. |
+| `word_gap` | number | `4` | Minimum spacing in pixels preserved around each placed word's bounding box. |
+| `rotation_angles` | number[] | `[0]` | Candidate rotation angles in degrees sampled deterministically per word (e.g. `[0, -90]`). |
+| `seed` | integer | `42` | Deterministic seed controlling spiral starting angles and candidate orientation picks. |
+| `font_weight` | string |  | CSS `font-weight` applied to every word (e.g. `"bold"`); when omitted, the largest words render bold automatically. |
+
+### `words[]`
+
+<!-- keys: word_cloud.words -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Word or short phrase to draw. |
+| `value` | number |  | Relative frequency or importance weight (positive values are placed). |
+| `color` | color |  | Explicit fill color overriding palette and category colors. |
+| `category` | string | `""` | Group name colored from the theme palette and shown in the top legend. |
+
+<!-- example: word_cloud -->
+
+```json
+{
+  "rotation_angles": [0, 0, -90],
+  "words": [
+    {"name": "Rust", "value": 95},
+    {"name": "SVG", "value": 76},
+    {"name": "Mermaid", "value": 64},
+    {"name": "Schema", "value": 52},
+    {"name": "Themes", "value": 41}
+  ]
+}
+```
+
 ## Mermaid
 
-`MermaidChart::from_json` (requires the `mermaid` feature) — A Mermaid diagram (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` or `treemap-beta`). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
+`MermaidChart::from_json` (requires the `mermaid` feature) — A Mermaid diagram (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`, `timeline`, `packet-beta`, `kanban`, `gitGraph`, `block-beta` or `architecture-beta`). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
 
 <!-- keys: mermaid -->
 
@@ -2604,8 +3162,8 @@ The names are written in the font of the x axis, and the scale below each row in
 |---|---|---|---|
 | `source` | string |  | Mermaid diagram source text. |
 | `theme` | string | `"light"` | Name of the theme: `light`, `dark`, `ant`, `vintage`, `shine`, `walden`, `westeros`, `chalk`, `grafana`, `shadcn`, or one registered with `add_theme`. |
-| `width` | number > 0 | auto | Target width in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`) size automatically to the diagram content. |
-| `height` | number > 0 | auto | Target height in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`) size automatically to the diagram content. |
+| `width` | number > 0 | auto | Target width in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`) size automatically to the diagram content. |
+| `height` | number > 0 | auto | Target height in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`) size automatically to the diagram content. |
 | `x` | number | `0` | Horizontal offset of the chart inside the SVG. |
 | `y` | number | `0` | Vertical offset of the chart inside the SVG. |
 | `margin` | margin | theme | Margin around the diagram. |
@@ -2627,7 +3185,9 @@ The names are written in the font of the x axis, and the scale below each row in
 | `sub_title_height` | number | `20` | Height reserved for the sub-title row. |
 | `texts` | object[] |  | Texts written over the diagram: a copyright line, a watermark. See [`texts[]`](#texts). |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the diagram in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 | `allow_links` | boolean | `true` | When `true`, safe `click` / `link` directives wrap nodes in SVG `<a href="...">` elements (allowing `http://`, `https://`, `mailto:`, and relative URLs; blocking `javascript:` / `data:`). Set to `false` to disable all emitted hyperlinks for untrusted input. |
+| `theme_variables` | object |  | Mermaid `themeVariables` overrides (`primaryColor`, `primaryTextColor`, `primaryBorderColor`, `secondaryColor`, `tertiaryColor`, `lineColor`, `background`, `textColor`, `clusterBkg`, `pie1`–`pie12`, `git0`–`git7`, `cScale0`–`cScale11`, etc.), taking precedence over in-source frontmatter or `%%{init}%%` variables. |
 
 <!-- example: mermaid -->
 
@@ -2635,6 +3195,51 @@ The names are written in the font of the x axis, and the scale below each row in
 {
   "title_text": "Request Flow",
   "source": "flowchart LR\n  A[Client] --> B{Gateway}\n  B -->|OK| C[(Database)]"
+}
+```
+
+## Dot
+
+`DotChart::from_json` (requires the `dot` feature) — A Graphviz DOT diagram (`digraph` via layered Sugiyama layout and `graph` / `layout=neato|circo` via Fruchterman–Reingold or circular force layout, supporting clusters, `rankdir`, `rank=same`, `record` / `Mrecord`, HTML `<table ...>` port cells, custom shapes/colors, and edge styles). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
+
+<!-- keys: dot -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `source` | string |  | Graphviz DOT diagram source text (`digraph` / `graph`). |
+| `theme` | string | `"light"` | Name of the theme: `light`, `dark`, `ant`, `vintage`, `shine`, `walden`, `westeros`, `chalk`, `grafana`, `shadcn`, or one registered with `add_theme`. |
+| `width` | number > 0 | auto | Target width in pixels; when omitted, automatically sizes to the laid-out diagram content. |
+| `height` | number > 0 | auto | Target height in pixels; when omitted, automatically sizes to the laid-out diagram content. |
+| `x` | number | `0` | Horizontal offset of the chart inside the SVG. |
+| `y` | number | `0` | Vertical offset of the chart inside the SVG. |
+| `margin` | margin | theme | Margin around the diagram. |
+| `font_family` | string | `"Roboto"` | Font family of every text; unregistered names stay in the SVG while text measurement silently falls back to `"Roboto"`. |
+| `background_color` | color | theme | Background color of the diagram. |
+| `title_text` | string |  | Title text rendered above the diagram. |
+| `title_font_size` | number | `18` | Title font size. |
+| `title_font_color` | color | theme | Title font color. |
+| `title_font_weight` | string | `"bold"` | Title font weight. |
+| `title_margin` | margin |  | Margin around the title. |
+| `title_align` | `"left"` / `"center"` / `"right"` | `"center"` | Horizontal alignment of the title. |
+| `title_height` | number | `45` | Height reserved for the title row. |
+| `sub_title_text` | string |  | Sub-title text, drawn under the title. |
+| `sub_title_font_size` | number | `14` | Sub-title font size. |
+| `sub_title_font_color` | color | theme | Sub-title font color. |
+| `sub_title_font_weight` | string |  | Sub-title font weight. |
+| `sub_title_margin` | margin |  | Margin around the sub-title. |
+| `sub_title_align` | `"left"` / `"center"` / `"right"` | `"center"` | Horizontal alignment of the sub-title. |
+| `sub_title_height` | number | `20` | Height reserved for the sub-title row. |
+| `texts` | object[] |  | Texts written over the diagram: a copyright line, a watermark. See [`texts[]`](#texts). |
+| `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the diagram in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
+| `allow_links` | boolean | `false` | When `true`, safe `URL` / `href` attributes wrap nodes and clusters in SVG `<a href="...">` elements (allowing `http://`, `https://`, `mailto:`, and relative URLs; blocking `javascript:` / `data:`). Defaults to `false`. |
+
+<!-- example: dot -->
+
+```json
+{
+  "title_text": "Request Flow",
+  "source": "digraph {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fillcolor=\"#eef2ff\"];\n  Client -> Gateway [label=\"HTTPS\"];\n  Gateway -> Database [label=\"SQL\"];\n}"
 }
 ```
 
@@ -2652,8 +3257,13 @@ The names are written in the font of the x axis, and the scale below each row in
 | `background_color` | color |  | Background color of the whole composition; without one only the children draw their backgrounds. |
 | `child_charts` | array |  | The charts, drawn one below the other: each one the options of its chart type, plus the keys below. |
 | `compact` | boolean | `false` | Emits compact SVG for the composition and every child. |
+| `sketch` | boolean / object | `false` | Draws every child chart that does not explicitly set or disable `sketch` in a hand-drawn sketch style. See [`sketch`](#sketch). |
 | `texts` | object[] |  | Texts written over the whole composition: a copyright line, a watermark. See [`texts[]`](#texts). A child has `texts` of its own, over itself. The room a text reserves is around the `margin`: the children start inside of it, but for those placed by `x` and `y`, which stay where they are put. |
-| `align_plots` | boolean | `false` | Lines up the plots of the children one above the other: they start where the one that starts furthest from the left starts and end where the one that ends furthest from the right ends, whatever their axes take — a candlestick chart and the bars of its volume below it share their x positions. It sets `grid_left` and `grid_right` of the bar, line, candlestick, histogram, scatter, box plot and waterfall children that are not placed by `x` and `y`. |
+| `align_plots` | boolean | `false` | Lines up the plots of the children one above the other: they start where the one that starts furthest from the left starts and end where the one that ends furthest from the right ends, whatever their axes take — a candlestick chart and the bars of its volume below it share their x positions. It sets `grid_left` and `grid_right` of the bar, line, candlestick, histogram, scatter, box plot and waterfall children that are not placed by `x` and `y`. Ignored when `columns > 0`. |
+| `columns` | integer ≥ 0 | `0` | Number of grid columns; `0` disables grid layout and keeps vertical stacking. When `columns > 0`, `align_plots` is ignored, each grid child's `width` is overridden by its spanned cells, children with `x` or `y` stay outside the grid, and a Mermaid child wider than its cell overflows without scaling. |
+| `width` | number |  | Total width of the composition (including margins and reserved text room) in grid mode (`columns > 0`). Without one, column width comes from the widest grid child. |
+| `row_gap` | number |  | Vertical gap between grid rows when `columns > 0`; defaults to `gap`. |
+| `column_gap` | number |  | Horizontal gap between grid columns when `columns > 0`; defaults to `gap`. |
 
 ### `child_charts[]`
 
@@ -2661,9 +3271,11 @@ The names are written in the font of the x axis, and the scale below each row in
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `type` | string |  | Type of the child: `bar` (the default), `line`, `horizontal_bar`, `pie`, `radar`, `table`, `scatter`, `candlestick`, `heatmap`, `funnel`, `waterfall`, `calendar`, `gauge`, `treemap`, `box_plot`, `sunburst`, `sankey`, `tree`, `graph`, `parallel`, `theme_river`, `histogram`, `polar_bar`, `chord`, `gantt`, `map`, `lines`, `bullet` or `mermaid` (with the `mermaid` feature). |
-| `x` | number |  | Horizontal position of the child; with `x` or `y` set, the child is placed there instead of below the previous one. |
+| `type` | string |  | Type of the child: `bar` (the default), `line`, `horizontal_bar`, `pie`, `radar`, `table`, `scatter`, `candlestick`, `heatmap`, `funnel`, `waterfall`, `calendar`, `gauge`, `treemap`, `box_plot`, `sunburst`, `sankey`, `tree`, `graph`, `parallel`, `theme_river`, `histogram`, `polar_bar`, `chord`, `gantt`, `map`, `lines`, `bullet`, `stat`, `timeline`, `mermaid` (with the `mermaid` feature) or `dot` (with the `dot` feature). |
+| `x` | number |  | Horizontal position of the child; with `x` or `y` set, the child is placed there instead of below the previous one or into the grid. |
 | `y` | number |  | Vertical position of the child. |
+| `col_span` | integer ≥ 0 | `1` | Number of grid columns the child spans when `columns > 0` (clamped to `1..=columns`). |
+| `row_span` | integer ≥ 0 | `1` | Number of grid rows the child spans when `columns > 0` (minimum `1`). |
 
 <!-- example: multi -->
 

@@ -2,8 +2,9 @@
 mod common;
 
 use charts_rs::{
-    BarChart, Chart, ChildChart, MermaidChart, MultiChart, THEME_DARK, THEME_GRAFANA, THEME_SHADCN,
-    mermaid_to_svg, mermaid_to_svg_with_theme,
+    BarChart, Chart, ChildChart, Color, MermaidChart, MultiChart, THEME_DARK, THEME_GRAFANA,
+    THEME_SHADCN, mermaid_capabilities, mermaid_to_svg, mermaid_to_svg_with_theme,
+    mermaid_validate, validate_chart_json,
 };
 
 fn assert_valid_svg(svg: &str) {
@@ -271,7 +272,7 @@ fn errors_report_line_numbers() {
     let empty_err = mermaid_to_svg("   \n  ").unwrap_err().to_string();
     assert!(empty_err.contains("empty"), "{empty_err}");
 
-    let unsupported = mermaid_to_svg("\n\ngitGraph\n  commit")
+    let unsupported = mermaid_to_svg("\n\njourney\n  title Trip")
         .unwrap_err()
         .to_string();
     assert!(unsupported.contains("line 3"), "{unsupported}");
@@ -485,6 +486,324 @@ treemap-beta
     assert!(out.contains("Cold"));
 }
 
+#[test]
+fn timeline_diagram_full_features() {
+    use charts_rs::Error;
+
+    let src = r#"
+timeline
+  title History of Social Media Platform
+  section Early Days
+    2002 : LinkedIn
+    2004 : Facebook
+         : Google
+    2005 : YouTube
+  section Modern Era
+    2006 : Twitter
+    2010 : Instagram<br>Launch
+"#;
+    let out = mermaid_to_svg(src).unwrap();
+    assert_valid_svg(&out);
+    assert!(out.contains("History of Social Media Platform"));
+    assert!(out.contains("Early Days") && out.contains("Modern Era"));
+    assert!(out.contains("2002") && out.contains("2004") && out.contains("2010"));
+    assert!(out.contains("LinkedIn") && out.contains("Facebook") && out.contains("Google"));
+    assert!(out.contains("Instagram") && out.contains("Launch"));
+
+    let td = mermaid_to_svg("timeline TD\n  2024 : Kickoff\n  2025 : GA").unwrap();
+    assert_valid_svg(&td);
+    assert!(td.contains("Kickoff") && td.contains("GA"));
+
+    assert!(mermaid_validate("timeline XY\n  2024 : Kickoff").is_err());
+
+    let orphan_err = mermaid_validate("timeline\n  : orphan").unwrap_err();
+    assert!(
+        matches!(orphan_err, Error::Mermaid { line: Some(2), .. }),
+        "{orphan_err:?}"
+    );
+
+    assert!(mermaid_validate("timeline\n  title Only").is_err());
+}
+
+#[test]
+fn packet_diagram_full_features() {
+    use charts_rs::Error;
+
+    let src = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../asset/mermaid_chart/packet.json"
+    ))
+    .unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = mermaid_to_svg(&src).unwrap();
+    assert_valid_svg(&out);
+    assert!(out.contains("TCP Packet"));
+    assert!(out.contains("Source Port"));
+    assert!(out.contains("URG") || out.contains("U…"));
+    assert!(out.contains("Window"));
+    assert_eq!(2, out.matches("Data (variable length)").count());
+
+    let plus = mermaid_to_svg("packet-beta\n  +16: \"A\"\n  +16: \"B\"").unwrap();
+    assert_valid_svg(&plus);
+    assert!(
+        plus.split("<text")
+            .skip(1)
+            .any(|t| t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()].trim() == "16")
+    );
+
+    let alias = mermaid_to_svg("packet\n  0-7: \"X\"").unwrap();
+    assert_valid_svg(&alias);
+
+    let gap_err = mermaid_validate("packet-beta\n  0-15: \"A\"\n  20-31: \"B\"").unwrap_err();
+    assert!(
+        matches!(gap_err, Error::Mermaid { line: Some(3), .. }),
+        "{gap_err:?}"
+    );
+
+    for bad in [
+        "packet-beta\n  8-3: \"A\"",
+        "packet-beta\n  +0: \"A\"",
+        "packet-beta\n  title Only",
+        "packet-beta\n  0-70000: \"x\"",
+        "packet-beta\n  hello",
+    ] {
+        assert!(mermaid_validate(bad).is_err(), "expected error for: {bad}");
+    }
+}
+
+#[test]
+fn kanban_diagram_full_features() {
+    use charts_rs::Error;
+
+    let src = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../asset/mermaid_chart/kanban.json"
+    ))
+    .unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = mermaid_to_svg(&src).unwrap();
+    assert_valid_svg(&out);
+    for expected in [
+        "Todo",
+        "In progress",
+        "Ready for test",
+        "Done",
+        "Create parsing tests",
+        "MC-2038",
+        "K.Sveidqvist",
+        "knsv",
+    ] {
+        assert!(out.contains(expected), "missing `{expected}`");
+    }
+    let upper = out.to_uppercase();
+    for color in ["#EF4444", "#F97316", "#3B82F6", "#93C5FD"] {
+        assert!(upper.contains(color), "missing priority color `{color}`");
+    }
+
+    let empty_col = mermaid_to_svg("kanban\n  Empty\n  Todo\n    [A]").unwrap();
+    assert_valid_svg(&empty_col);
+
+    assert!(mermaid_validate("kanban").is_err());
+    let prio_err = mermaid_validate("kanban\n  Todo\n    [x]@{ priority: 'Urgent' }").unwrap_err();
+    assert!(
+        matches!(prio_err, Error::Mermaid { line: Some(3), .. }),
+        "{prio_err:?}"
+    );
+    assert!(mermaid_validate("kanban\n  Todo\n    [x]@{ ticket: 1").is_err());
+    assert!(mermaid_validate("kanban\n  Todo\n    []").is_err());
+}
+
+#[test]
+fn git_graph_diagram_full_features() {
+    use charts_rs::Error;
+
+    let src = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../asset/mermaid_chart/git_graph.json"
+    ))
+    .unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = mermaid_to_svg(&src).unwrap();
+    assert_valid_svg(&out);
+    for expected in [
+        "main",
+        "develop",
+        "feature",
+        "init",
+        "feat-b",
+        "merge-ft",
+        "release",
+        "v0.1",
+        "v1.0",
+        "hotfix",
+        "cherry-pick",
+    ] {
+        assert!(out.contains(expected), "missing `{expected}`");
+    }
+    assert!(out.contains("stroke-dasharray=\"4,3\""));
+
+    assert_valid_svg(&mermaid_to_svg("gitGraph LR:\n  commit").unwrap());
+    assert_valid_svg(&mermaid_to_svg("gitGraph:\n  commit").unwrap());
+
+    let err_line2 = mermaid_validate("gitGraph\n  checkout nope").unwrap_err();
+    assert!(
+        matches!(err_line2, Error::Mermaid { line: Some(2), .. }),
+        "{err_line2:?}"
+    );
+
+    for bad in [
+        "gitGraph\n  commit\n  branch main",
+        "gitGraph\n  commit\n  merge main",
+        "gitGraph\n  commit\n  branch dev\n  merge main",
+        "gitGraph\n  commit id: \"a\"\n  commit id: \"a\"",
+        "gitGraph\n  commit\n  cherry-pick id: \"zzz\"",
+        "gitGraph\n  commit id: \"a\"\n  cherry-pick id: \"a\"",
+        "gitGraph\n  commit type: WEIRD",
+        "gitGraph\n  push",
+        "gitGraph",
+        "gitGraph XY\n  commit",
+    ] {
+        assert!(mermaid_validate(bad).is_err(), "expected error for: {bad}");
+    }
+}
+
+#[test]
+fn block_diagram_full_features() {
+    let fixture =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/block.json")).unwrap();
+    let svg = fixture.svg().unwrap();
+    assert_valid_svg(&svg);
+    for label in [
+        "API Gateway",
+        "Compute Cluster",
+        "Auth",
+        "Worker",
+        "Redis Cache",
+        "Primary DB",
+        "Async CDC",
+        "Warehouse",
+    ] {
+        assert!(svg.contains(label), "missing `{label}` in {svg}");
+    }
+    assert!(svg.contains("#E0F2FE"), "classDef highlight missing: {svg}");
+    assert!(svg.contains("#DCFCE7"), "inline style missing: {svg}");
+
+    // Exercise `block` alias, all shapes, block arrow directions, edge styles, and `:::cls`.
+    let rich = r#"
+block
+  columns 3
+  classDef hi fill:#fef3c7,stroke:#d97706
+  edge["Gateway"]:2:::hi dec{"Check"}
+  space:1 db[("Store")] pill(["Done"])
+  arrow_dn<["Sync"]>(down) arrow_bi<(x)> next["Worker"]
+  edge -. "async" .-> next
+  edge ==> db
+  arrow_bi <--> next
+"#;
+    let rich_svg = mermaid_to_svg(rich).unwrap();
+    assert_valid_svg(&rich_svg);
+    assert!(rich_svg.contains("#FEF3C7"));
+    assert!(rich_svg.contains("async"));
+    assert!(rich_svg.contains("Check"));
+
+    // Reject malformed inputs with line numbers.
+    let bad_col = mermaid_validate("block-beta\n  columns 0\n  a").unwrap_err();
+    assert!(
+        matches!(bad_col, charts_rs::Error::Mermaid { line: Some(2), .. }),
+        "{bad_col:?}"
+    );
+    for bad in [
+        "block-beta",
+        "block-beta extra",
+        "block-beta\n  a:0",
+        "block-beta\n  block:g\n    a",
+        "block-beta\n  end",
+        "block-beta\n  a<[\"x\"]>(diagonal)",
+    ] {
+        assert!(mermaid_validate(bad).is_err(), "expected error for: {bad}");
+    }
+}
+
+#[test]
+fn architecture_diagram_full_features() {
+    let fixture =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/architecture.json")).unwrap();
+    let svg = fixture.svg().unwrap();
+    assert_valid_svg(&svg);
+    for label in [
+        "Users",
+        "API Gateway",
+        "Production VPC",
+        "Compute Tier",
+        "API Service",
+        "Event Worker",
+        "Redis Cache",
+        "Primary DB",
+        "Object Storage",
+    ] {
+        assert!(svg.contains(label), "missing `{label}` in {svg}");
+    }
+
+    // Exercise `architecture` alias, `{group}` modifier, Iconify fallback icons,
+    // all arrow variants, edge labels, and dark theme.
+    let rich = r#"
+architecture
+  title Edge & Group Features
+  group zone(cloud)[App Zone]
+  service edge(shield)[Auth Edge]
+  service api(lambda)[Handler] in zone
+  service rds(aws:rds)[Postgres] in zone
+  junction j in zone
+  service s3(disk)[Archive]
+  edge:R --> L:api{group}
+  api:R -.-> |SQL| L:rds
+  rds:B <--> T:j
+  j:B <-- T:s3
+"#;
+    let rich_svg = mermaid_to_svg_with_theme(rich, THEME_DARK).unwrap();
+    assert_valid_svg(&rich_svg);
+    for expected in [
+        "Edge &amp; Group Features",
+        "App Zone",
+        "Auth Edge",
+        "Postgres",
+        "SQL",
+    ] {
+        assert!(
+            rich_svg.contains(expected),
+            "missing `{expected}` in {rich_svg}"
+        );
+    }
+
+    // Reject malformed inputs with exact line-numbered Error::Mermaid.
+    let err_side =
+        mermaid_validate("architecture-beta\n  service a[A]\n  service b[B]\n  a:X --> L:b")
+            .unwrap_err();
+    assert!(
+        matches!(err_side, charts_rs::Error::Mermaid { line: Some(4), .. }),
+        "{err_side:?}"
+    );
+    let err_cycle =
+        mermaid_validate("architecture-beta\n  group a in b\n  group b in a").unwrap_err();
+    assert!(
+        matches!(err_cycle, charts_rs::Error::Mermaid { line: Some(_), .. }),
+        "{err_cycle:?}"
+    );
+    for bad in [
+        "architecture-beta",
+        "architecture-beta extra",
+        "architecture-beta\n  service a[A]\n  a:R --> L:missing",
+        "architecture-beta\n  service a[A] in ghost",
+        "architecture-beta\n  service a[A]\n  service b[B] in a",
+        "architecture-beta\n  service a[A]\n  service b[B]\n  a{group}:R --> L:b",
+    ] {
+        assert!(mermaid_validate(bad).is_err(), "expected error for: {bad}");
+    }
+}
+
 #[cfg(feature = "png")]
 #[test]
 fn rasterizes_mermaid_diagrams_to_png() {
@@ -654,6 +973,32 @@ fn mermaid_snapshots() {
     common::assert_snapshot!(
         "mermaid_chart/pie_many_slices_json.svg",
         pie_many_slices.svg().unwrap()
+    );
+
+    let timeline =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/timeline.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/timeline_json.svg", timeline.svg().unwrap());
+
+    let packet =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/packet.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/packet_json.svg", packet.svg().unwrap());
+
+    let kanban =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/kanban.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/kanban_json.svg", kanban.svg().unwrap());
+
+    let git_graph =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/git_graph.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/git_graph_json.svg", git_graph.svg().unwrap());
+
+    let block = MermaidChart::from_json(include_str!("../asset/mermaid_chart/block.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/block_json.svg", block.svg().unwrap());
+
+    let architecture =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/architecture.json")).unwrap();
+    common::assert_snapshot!(
+        "mermaid_chart/architecture_json.svg",
+        architecture.svg().unwrap()
     );
 }
 
@@ -1941,4 +2286,216 @@ flowchart TB
     let svg = mermaid_to_svg(src).unwrap();
     let (a, b) = (text_pos(&svg, "alpha"), text_pos(&svg, "beta"));
     assert!(b.1 > a.1 + 10.0, "direction must be ignored: {a:?} {b:?}");
+}
+
+#[test]
+fn mermaid_sketch_look_and_opt_out() {
+    let json = include_str!("../asset/mermaid_chart/sketch_flowchart.json");
+    let chart = MermaidChart::from_json(json).unwrap();
+    let svg = chart.svg().unwrap();
+    assert_valid_svg(&svg);
+    assert!(svg.contains(" C "));
+    assert_eq!(svg, MermaidChart::from_json(json).unwrap().svg().unwrap());
+    common::assert_snapshot!("mermaid_chart/sketch_flowchart_json.svg", svg);
+
+    // %%{init}%% look: handDrawn with custom seed + explicit JSON "sketch": false opt-out
+    let init_src =
+        "%%{init: {'look': 'handDrawn', 'handDrawnSeed': 11}}%%\nflowchart LR\n  A[One] --> B[Two]";
+    let hand_svg = mermaid_to_svg(init_src).unwrap();
+    assert_valid_svg(&hand_svg);
+    assert!(hand_svg.contains(" C "));
+
+    let classic_chart = MermaidChart::from_json(
+        &serde_json::json!({
+            "source": init_src,
+            "sketch": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        classic_chart.svg().unwrap(),
+        mermaid_to_svg("flowchart LR\n  A[One] --> B[Two]").unwrap()
+    );
+
+    // Adapter propagation (pie chart with YAML frontmatter look: handDrawn)
+    let pie_src = "---\nconfig:\n  look: handDrawn\n  handDrawnSeed: 5\n---\npie title Split\n  \"A\" : 60\n  \"B\" : 40";
+    let pie_svg = mermaid_to_svg(pie_src).unwrap();
+    assert_valid_svg(&pie_svg);
+    assert!(pie_svg.contains(" C "));
+}
+
+#[test]
+fn mermaid_theme_variables() {
+    let contains_ci = |haystack: &str, hex: &str| {
+        haystack
+            .to_ascii_lowercase()
+            .contains(&hex.to_ascii_lowercase())
+    };
+
+    // 1. YAML frontmatter theme: base + JSON theme_variables override + WCAG contrast.
+    let json = include_str!("../asset/mermaid_chart/theme_variables.json");
+    let chart = MermaidChart::from_json(json).unwrap();
+    let svg = chart.svg().unwrap();
+    assert_valid_svg(&svg);
+    assert_eq!(svg, MermaidChart::from_json(json).unwrap().svg().unwrap());
+    assert!(
+        contains_ci(&svg, "#4f46e5"),
+        "expected primaryColor fill: {svg}"
+    );
+    assert!(
+        contains_ci(&svg, "#ffffff"),
+        "expected contrast-safe white node text on dark indigo fill: {svg}"
+    );
+    assert!(
+        contains_ci(&svg, "#eef2ff"),
+        "expected tertiaryColor subgraph fill: {svg}"
+    );
+    assert!(
+        contains_ci(&svg, "#a5b4fc"),
+        "expected clusterBorder stroke: {svg}"
+    );
+    assert!(
+        contains_ci(&svg, "#6366f1"),
+        "expected lineColor stroke: {svg}"
+    );
+    assert!(
+        contains_ci(&svg, "#312e81"),
+        "expected titleColor override: {svg}"
+    );
+    common::assert_snapshot!("mermaid_chart/theme_variables_json.svg", svg);
+
+    // 2. Light primaryColor keeps dark readable text (does not flip to white).
+    let light_src = r#"%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#fef3c7', 'lineColor': '#d97706'}}}%%
+flowchart LR
+  A[Warm Node] --> B[Target]"#;
+    let light_svg = mermaid_to_svg(light_src).unwrap();
+    assert_valid_svg(&light_svg);
+    assert!(
+        contains_ci(&light_svg, "#fef3c7"),
+        "expected light primary fill: {light_svg}"
+    );
+    assert!(
+        contains_ci(&light_svg, "#d97706"),
+        "expected lineColor: {light_svg}"
+    );
+    // Node text inside Warm Node should remain dark (not white `#FFFFFF`).
+    let warm_pos = light_svg.find("Warm Node").unwrap();
+    let warm_tag = &light_svg[light_svg[..warm_pos].rfind("<text").unwrap()..warm_pos];
+    assert!(
+        !contains_ci(warm_tag, "#ffffff"),
+        "expected dark text on light primaryColor #fef3c7: {warm_tag}"
+    );
+
+    // 3. Precedence: Rust/JSON theme_variables beat in-source themeVariables, while explicit
+    // chart.background_color still beats themeVariables.background.
+    let base_src = "---\nconfig:\n  theme: base\n  themeVariables:\n    primaryColor: '#111111'\n    background: '#fafafa'\n---\nflowchart LR\n  A --> B";
+    let mut over = MermaidChart::new(base_src);
+    over.theme_variables
+        .insert("primaryColor".to_string(), "#059669".to_string());
+    over.background_color = Color::from("#102030");
+    let over_svg = over.svg().unwrap();
+    assert!(
+        contains_ci(&over_svg, "#059669"),
+        "Rust theme_variables must win: {over_svg}"
+    );
+    assert!(!contains_ci(&over_svg, "#111111"));
+    assert!(
+        contains_ci(&over_svg, "#102030") && !contains_ci(&over_svg, "#fafafa"),
+        "explicit background_color must win over themeVariables.background: {over_svg}"
+    );
+
+    // 4. Zero regression: empty theme_variables matches default MermaidChart::new(src).
+    let plain_src = "flowchart LR\n  A --> B";
+    let mut empty_vars = MermaidChart::new(plain_src);
+    empty_vars.theme_variables.clear();
+    assert_eq!(
+        empty_vars.svg().unwrap(),
+        mermaid_to_svg(plain_src).unwrap()
+    );
+
+    // 5. darkMode + diagram-specific variables across adapters and native engines.
+    let pie_src = "---\nconfig:\n  theme: base\n  themeVariables:\n    pie1: '#e11d48'\n    pie2: '#0284c7'\n    pieLegendTextColor: '#14532d'\n---\npie title Metrics\n  \"Alpha\" : 65\n  \"Beta\" : 35";
+    let pie_svg = mermaid_to_svg(pie_src).unwrap();
+    assert_valid_svg(&pie_svg);
+    assert!(
+        contains_ci(&pie_svg, "#e11d48"),
+        "expected pie1 color: {pie_svg}"
+    );
+    assert!(
+        contains_ci(&pie_svg, "#0284c7"),
+        "expected pie2 color: {pie_svg}"
+    );
+    assert!(
+        contains_ci(&pie_svg, "#14532d"),
+        "expected pieLegendTextColor: {pie_svg}"
+    );
+
+    let git_src = "%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'git0': '#f43f5e', 'git1': '#10b981', 'tagLabelBackground': '#312e81', 'tagLabelColor': '#fef08a'}}}%%\ngitGraph\n  commit id: \"c1\" tag: \"v1.0\"\n  branch feat\n  commit id: \"c2\"";
+    let git_svg = mermaid_to_svg(git_src).unwrap();
+    assert_valid_svg(&git_svg);
+    assert!(
+        contains_ci(&git_svg, "#f43f5e"),
+        "expected git0 color: {git_svg}"
+    );
+    assert!(
+        contains_ci(&git_svg, "#10b981"),
+        "expected git1 color: {git_svg}"
+    );
+    assert!(
+        contains_ci(&git_svg, "#312e81"),
+        "expected tagLabelBackground: {git_svg}"
+    );
+    assert!(
+        contains_ci(&git_svg, "#fef08a"),
+        "expected tagLabelColor: {git_svg}"
+    );
+
+    let seq_src = "%%{init: {'theme': 'base', 'themeVariables': {'actorBkg': '#1e293b', 'actorBorder': '#38bdf8', 'actorTextColor': '#f8fafc', 'actorLineColor': '#94a3b8', 'activationBkgColor': '#bae6fd', 'noteBkgColor': '#fef08a'}}}%%\nsequenceDiagram\n  participant U as User\n  participant S as API\n  U->>+S: Call\n  Note right of S: Check\n  S-->>-U: OK";
+    let seq_svg = mermaid_to_svg(seq_src).unwrap();
+    assert_valid_svg(&seq_svg);
+    assert!(contains_ci(&seq_svg, "#1e293b"));
+    assert!(contains_ci(&seq_svg, "#38bdf8"));
+    assert!(contains_ci(&seq_svg, "#f8fafc"));
+    assert!(contains_ci(&seq_svg, "#94a3b8"));
+    assert!(contains_ci(&seq_svg, "#bae6fd"));
+    assert!(contains_ci(&seq_svg, "#fef08a"));
+
+    let quad_src = "%%{init: {'theme': 'base', 'themeVariables': {'quadrant1Fill': '#dcfce7', 'quadrant1TextFill': '#166534', 'quadrantPointFill': '#dc2626'}}}%%\nquadrantChart\n  quadrant-1 Leaders\n  P1: [0.8, 0.8]";
+    let quad_svg = mermaid_to_svg(quad_src).unwrap();
+    assert_valid_svg(&quad_svg);
+    assert!(contains_ci(&quad_svg, "#dcfce7"));
+    assert!(contains_ci(&quad_svg, "#166534"));
+    assert!(contains_ci(&quad_svg, "#dc2626"));
+
+    // 6. Capabilities and JSON Schema validation.
+    let caps = mermaid_capabilities();
+    assert!(caps.init_config_keys.contains(&"themeVariables"));
+    assert!(
+        !caps
+            .limitations
+            .iter()
+            .any(|l| l.contains("themeVariables color overrides"))
+    );
+
+    let ok_val = serde_json::json!({
+        "source": "flowchart LR\n  A --> B",
+        "theme_variables": {
+            "primaryColor": "#4f46e5",
+            "fontSize": 15,
+            "darkMode": false
+        }
+    });
+    assert!(validate_chart_json("mermaid", &ok_val).unwrap().is_empty());
+
+    let bad_val = serde_json::json!({
+        "source": "flowchart LR\n  A --> B",
+        "theme_variables": {
+            "primaryColor": {"nested": 1}
+        }
+    });
+    let issues = validate_chart_json("mermaid", &bad_val).unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "invalid_type");
+    assert_eq!(issues[0].path, "theme_variables.primaryColor");
 }

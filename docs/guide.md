@@ -19,10 +19,14 @@ a word of explanation, fonts and output. Every JSON key is listed in the
   [density contours](#density-contours),
   [histogram](#histogram), [polar bar](#polar-bar-chart),
   [chord](#chord-chart), [gantt](#gantt-chart), [map](#map-chart),
-  [lines](#lines-chart), [bullet](#bullet-chart),
+  [lines](#lines-chart), [bullet](#bullet-chart), [stat](#stat-chart),
+  [timeline](#timeline-chart), [violin](#violin-plot),
+  [slope chart](#slope-chart-and-endpoint-labels),
+  [word cloud](#word-cloud),
   [sparklines in a table](#sparklines-in-a-table),
   [charts one above the other](#charts-one-above-the-other),
   [Mermaid diagrams](#mermaid-diagrams)
+- [Command line](#command-line)
 - [Fonts](#fonts)
 - [Development](#development)
 
@@ -619,6 +623,30 @@ GeoJSON that comes with the options — the library has no map data of its own:
 
 In Rust: `MapChart::new(MapRegion::from_geo_json(text, "name")?, data)`.
 
+**Geo scatter and bubble overlay.** Add `points` (`MapPoint`) to plot
+`(longitude, latitude)` markers over the map regions (or on their own without
+`geo_json`). Point `value` scales bubble area between `point_min_size` and
+`point_max_size`, `category` groups points in the top legend using the theme
+palette, and `point_label_show` draws non-overlapping labels:
+
+<p align="center">
+  <img src="../asset/image/map-bubble.png" width="75%" alt="Geo bubble overlay on a choropleth map">
+</p>
+
+```rust
+use charts_rs::{MapChart, MapPoint};
+
+let mut chart = MapChart::new(vec![], vec![]);
+chart.point_label_show = true;
+chart.points = vec![
+    MapPoint::new("Core A", 110.2, 29.7, 760.0),
+    MapPoint::new("Edge B", 102.2, 25.5, 210.0),
+];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<circle"));
+assert!(svg.contains("Core A"));
+```
+
 **Named map registry (HTTP / MCP servers).** Instead of sending large GeoJSON
 documents on every JSON request, preload them once at startup with
 `register_geo_json` and reference them by name (`list_geo_json()` lists
@@ -733,6 +761,135 @@ them the chart for a report of KPIs.
 In Rust: `BulletChart::new(vec![("CPU", 72.0, 80.0).into()])` — a name, a
 value and a target; a `Bullet` has the bands, the scale and a color as well.
 
+### Stat chart
+
+A `StatChart` shows headline KPIs as a row or grid of cards, each pairing a
+label and large formatted figure with a directional change badge and an optional
+sparkline. Leave `height` out and the chart sizes itself vertically to fit its
+card rows; swap `up_color` and `down_color` for red-up / green-down
+conventions.
+
+<p align="center">
+  <img src="../asset/image/stat.png" width="80%" alt="Four KPI cards">
+</p>
+
+```json
+{
+  "items": [
+    {"label": "Revenue", "value_text": "$128.4K", "delta": 6.2, "delta_label": "vs yesterday", "sparkline": [92, 98, 105, 101, 114, 121, 128]},
+    {"label": "Orders", "value": 3204, "delta": 12.5, "sparkline": [2400, 2650, 2520, 2890, 3010, 3120, 3204]}
+  ]
+}
+```
+
+In Rust: `StatChart::new(vec![("Orders", 3204.0).into()])` builds a chart from
+labels and values; set `delta`, `unit`, `value_text`, or `sparkline` on each
+`StatItem`.
+
+### Timeline chart
+
+A `TimelineChart` arranges time periods horizontally with colored section
+bands and vertically stacked event cards beneath the axis. Long event labels
+wrap automatically up to `event_max_lines` and ellipsize, and omitting
+`height` sizes the canvas vertically to fit all cards.
+
+<p align="center">
+  <img src="../asset/image/timeline.png" width="80%" alt="Product roadmap timeline">
+</p>
+
+```json
+{
+  "periods": [
+    {"label": "2024 Q1", "section": "Launch", "events": ["Beta"]},
+    {"label": "2024 Q2", "section": "Launch", "events": ["GA", "1k users"]}
+  ]
+}
+```
+
+In Rust: `TimelineChart::new(vec![("2024", vec!["Beta"]).into()])` creates a
+timeline from period labels and events; set `section` or `color` on each
+`TimelinePeriod` to group milestones visually.
+
+### Violin plot
+
+`BoxPlotChart` draws mirrored 1D Gaussian kernel density violins when given
+raw per-category samples via `violin_series` (`ViolinSeries`), or when
+`"box_style": "violin"` is set on `box_series`:
+
+<p align="center">
+  <img src="../asset/image/box-plot-violin.png" width="75%" alt="API latency violin plot">
+</p>
+
+```rust
+use charts_rs::{BoxPlotChart, ViolinSeries};
+
+let chart = BoxPlotChart::new_violin(
+    vec![ViolinSeries::new(
+        "Latency",
+        vec![vec![12.0, 14.0, 15.0, 18.0, 40.0, 42.0]],
+    )],
+    vec!["Search".to_string()],
+);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<polygon"));
+```
+
+Set `"inner_box_show": false` to hide the inner IQR bar and median dot, or
+`"bandwidth"` (in axis units) to override Silverman's rule of thumb.
+
+### Slope chart and endpoint labels
+
+Setting `"end_label": "both"` (or `"end"` / `"start"`) on a `LineChart` labels
+series directly next to their first and/or last points, turning a two-column
+line chart into a slope chart with automatic vertical overlap avoidance:
+
+<p align="center">
+  <img src="../asset/image/line-slope.png" width="75%" alt="Cloud database share slope chart">
+</p>
+
+```rust
+use charts_rs::{EndLabelPosition, LineChart};
+
+let mut chart = LineChart::new(
+    vec![
+        ("PostgreSQL", vec![38.0, 49.0]).into(),
+        ("MySQL", vec![34.0, 26.0]).into(),
+    ],
+    vec!["2023".to_string(), "2025".to_string()],
+);
+chart.end_label = EndLabelPosition::Both;
+chart.end_label_formatter = Some("{a} {c}%".to_string());
+chart.y_axis_hidden = true;
+chart.legend.show = Some(false);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("PostgreSQL 49%"));
+```
+
+### Word cloud
+
+`WordCloudChart` places weighted terms along a deterministic Archimedean spiral
+without overlaps (`seed` pins layout repeatability, `rotation_angles` mixes
+horizontal and rotated labels, and mixed CJK + Latin strings share the same
+collision solver):
+
+<p align="center">
+  <img src="../asset/image/word-cloud.png" width="75%" alt="Rust and AI systems word cloud">
+</p>
+
+```rust
+use charts_rs::{WordCloudChart, WordCloudItem};
+
+let mut chart = WordCloudChart::new(vec![
+    WordCloudItem::new("Rust", 100.0),
+    WordCloudItem::new("SVG", 78.0),
+    WordCloudItem::new("Mermaid", 64.0),
+    WordCloudItem::new("Schema", 48.0),
+]);
+chart.rotation_angles = vec![0.0, -90.0];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("Rust"));
+```
+
 ### Sparklines in a table
 
 A cell of a `TableChart` that is an array of numbers is a sparkline: a
@@ -801,13 +958,74 @@ below those. The bars of the volumes and of the MACD are red or green with
 the day (`colors` of a series, a color for each bar), and the first color
 of the palette, that of the candles and the bars in the legend, is a grey.
 
+### Grid layout
+
+Set `columns` on a `MultiChart` to arrange its children in a declarative grid
+with optional `width`, `row_gap`, and `column_gap`, while each child can span
+multiple columns or rows via `col_span` and `row_span`. Grid cells override each
+child's `width`, `align_plots` is ignored, children with explicit `x` or `y` stay
+at their fixed positions, and Mermaid diagrams wider than their cells overflow
+without scaling.
+
+<p align="center">
+  <img src="../asset/image/multi-grid.png" width="75%" alt="Multi chart arranged in a two-column grid">
+</p>
+
+```json
+{
+  "columns": 2,
+  "width": 900,
+  "gap": 12,
+  "child_charts": [
+    {"type": "line", "col_span": 2, "height": 260, "x_axis_data": ["Mon", "Tue", "Wed"],
+     "series_list": [{"name": "Web", "data": [120, 182, 191]}]},
+    {"type": "pie", "height": 280, "series_list": [{"name": "Search", "data": [45]}, {"name": "Direct", "data": [28]}]},
+    {"type": "bar", "height": 280, "x_axis_data": ["N", "S"], "series_list": [{"name": "Orders", "data": [180, 240]}]}
+  ]
+}
+```
+
+### Hand-drawn sketch mode
+
+Set `"sketch": true` (or `{"roughness": 1.1, "seed": 7}`) in JSON, or assign
+`chart.sketch = Some(SketchConfig::default())` in Rust, to render charts,
+tables, `MultiChart` compositions, and Mermaid diagrams with deterministic
+hand-drawn strokes and subtly sketched outlines:
+
+<p align="center">
+  <img src="../asset/image/bar-sketch.png" width="60%" alt="Hand-drawn mixed bar and line chart">
+</p>
+
+```rust
+use charts_rs::{BarChart, SketchConfig};
+
+let mut chart = BarChart::new(
+    vec![("Visits", vec![120.0, 185.0, 160.0]).into()],
+    vec!["Mon".into(), "Tue".into(), "Wed".into()],
+);
+chart.sketch = Some(SketchConfig {
+    roughness: 1.1,
+    seed: 7,
+    font_family: None,
+});
+let svg = chart.svg().unwrap();
+assert!(svg.starts_with("<svg"));
+```
+
+- **Inheritance & opt-out**: `MultiChart` propagates its `sketch` setting to
+  children that do not explicitly configure or disable (`"sketch": false`) it.
+- **Mermaid `look: handDrawn`**: inside Mermaid YAML frontmatter or
+  `%%{init}%%`, set `look: handDrawn` (with optional `handDrawnSeed`); an
+  explicit `"sketch": false` in JSON opts back out to crisp geometry.
+
 ### Mermaid diagrams
 
 Enable the optional `mermaid` feature in `Cargo.toml` to render Mermaid diagrams
 (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`,
 `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`,
-`pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`, and
-`treemap-beta` / `treemap`) to pure SVG without a browser:
+`pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`,
+`treemap-beta` / `treemap`, `timeline`, `packet-beta` / `packet`, `kanban`,
+`gitGraph`, `block-beta` / `block`, and `architecture-beta` / `architecture`) to pure SVG without a browser:
 
 ```toml
 [dependencies]
@@ -855,19 +1073,29 @@ let _themed_svg = chart.svg().unwrap();
 ```
 
 - **Auto-sizing & scaling**: `flowchart`, `sequenceDiagram`, `stateDiagram`,
-  `classDiagram`, `erDiagram`, and `mindmap` size automatically to fit the
+  `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, and `architecture-beta` size automatically to fit the
   diagram when `width` and `height` are `0.0`; setting either scales
   proportionally via `viewBox`.
 - **Validation & diagnostics**: `mermaid_validate(source)` runs preprocessing,
   syntax parsing, and semantic checks (such as Sankey cycle detection and
-  all-zero Pie validation) across all 13 diagram types, returning line-numbered
+  all-zero Pie validation) across all 19 diagram types, returning line-numbered
   `Error::Mermaid` diagnostics with typo suggestions (e.g. `stateDiagram-v3` ->
   `stateDiagram-v2`, or `->>` inside a flowchart).
 - **Frontmatter & `%%{init}%%` config passthrough**: supports `title`,
-  `config.theme`, `config.fontFamily`, `config.flowchart.{curve, nodeSpacing,
-  rankSpacing}` (`basis` / `linear` / `step`), `config.sequence.{mirrorActors,
-  showSequenceNumbers}`, and `config.xyChart.showLegend`. Explicit Rust / JSON
-  API options take precedence over frontmatter and `%%{init}%%`.
+  `config.theme` (`base` / `default` / `neutral` / `dark` / `forest`),
+  `config.themeVariables` (`primaryColor`, `primaryTextColor`,
+  `primaryBorderColor`, `secondaryColor`, `tertiaryColor`, `lineColor`,
+  `textColor`, `titleColor`, `background`, `darkMode`, `clusterBkg`,
+  `clusterBorder`, `edgeLabelBackground`, `noteBkgColor`, `noteBorderColor`,
+  `noteTextColor`, plus `pie1`–`pie12`, `git0`–`git7`, `cScale0`–`cScale11`,
+  `actor*`, `quadrant*`), `config.fontFamily`, `config.fontSize`, `config.look`
+  (`handDrawn` / `classic`), `config.handDrawnSeed`,
+  `config.flowchart.{curve, nodeSpacing, rankSpacing}` (`basis` / `linear` /
+  `step`), `config.sequence.{mirrorActors, showSequenceNumbers}`, and
+  `config.xyChart.showLegend`. When `theme: base` is used or only `primaryColor`
+  is set, borders, headers, cluster fills, and WCAG contrast-safe node text are
+  derived automatically; explicit Rust (`chart.theme_variables`) and JSON
+  (`"theme_variables"`) options take precedence over frontmatter and `%%{init}%%`.
 - **Edge routing**: flowchart, state, class and ER edges default to orthogonal
   routes with rounded corners. Edges leave and enter nodes through the sides
   facing the layout direction and are spread evenly along flat sides.
@@ -894,6 +1122,119 @@ let _themed_svg = chart.svg().unwrap();
   markers.
 - **Composition**: `MermaidChart` implements [`Chart`](https://docs.rs/charts-rs)
   and can be composed inside `MultiChart` (`"type": "mermaid"`).
+
+### Graphviz DOT diagrams
+
+Enable the optional `dot` feature in `Cargo.toml` to validate and render Graphviz DOT diagrams (`digraph` via layered Sugiyama layout and `graph` / `layout=neato|circo` via force-directed or circular layout) with zero external binaries:
+
+```toml
+[dependencies]
+charts-rs = { version = "2", features = ["dot"] }
+```
+
+```rust
+# #[cfg(feature = "dot")]
+# {
+use charts_rs::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
+
+let src = r##"
+digraph Architecture {
+  rankdir=LR;
+  node [shape=box, style="rounded,filled", fillcolor="#eef2ff"];
+  Client -> Gateway [label="HTTPS"];
+  Gateway -> Database [label="SQL"];
+}
+"##;
+
+dot_validate(src).unwrap();
+let svg = dot_to_svg(src).unwrap();
+assert!(svg.starts_with("<svg"));
+
+let dark_svg = dot_to_svg_with_theme(src, "dark").unwrap();
+assert!(dark_svg.starts_with("<svg"));
+
+let mut chart = DotChart::new(src);
+chart.allow_links = true; // opt in if emitting safe URL/href links
+assert!(chart.svg().unwrap().starts_with("<svg"));
+# }
+```
+
+- **DOT coverage**: supports `strict`, `digraph` (`->`) and `graph` (`--`), scoped `graph`/`node`/`edge` default attributes, nested `subgraph cluster_*`, `rank=same|min|max|source|sink`, `record`/`Mrecord` and HTML `<table ...>` port anchors (`node:port[:compass]`), CSS/X11/HSV colors, contrast-safe labels, and `splines=ortho|spline|polyline|line|none`.
+- **Safe links**: unlike Mermaid `click` links, DOT `URL`/`href` hyperlinks default to disabled (`allow_links = false`); set `allow_links = true` to wrap nodes/clusters in allowlisted `<a href="...">` links.
+
+## Command line
+
+Install the standalone `charts-rs` binary (requires no Node.js or headless browser):
+
+```sh
+cargo install charts-rs --features cli
+```
+
+Common tasks — rendering Mermaid diagrams, JSON charts, piping over stdin/stdout, and validating in CI:
+
+```sh
+# Render a Mermaid file to a 2x scaled PNG with the dark theme
+charts-rs -i flow.mmd -o flow.png -t dark -s 2
+
+# Render a JSON chart document ("type": "bar", etc.) to SVG
+charts-rs -i chart.json -o chart.svg
+
+# JSON document without a top-level "type" key
+charts-rs -i metrics.json --type line -o metrics.png
+
+# Stream Mermaid or JSON from stdin to stdout
+cat a.mmd | charts-rs -i - -o - > a.svg
+
+# Validate one or more inputs without writing files (prints line numbers on error)
+charts-rs --check docs/*.mmd
+```
+
+Run `charts-rs --help` for the full flag list (`-i`/`--input`, `-o`/`--output`, `-e`/`--outputFormat`, `--type`, `--check`, `-t`/`--theme`, `-w`/`--width`, `-H`/`--height`, `-b`/`--backgroundColor`, `-s`/`--scale`, `-c`/`--configFile`, `--font`, `--font-family`, `-q`/`--quiet`, `--list-types`, `--list-themes`).
+
+- **Input & output detection**: `.mmd`/`.mermaid` files are treated as Mermaid; `.dot`/`.gv` files as Graphviz DOT; `.json` files as JSON (`--type` sets the chart type when the document has no `"type"` key); `-` (stdin) and unknown extensions parse as JSON when trimmed text starts with `{`, as DOT when the first non-comment statement matches `[strict] digraph` or `[strict] graph [id]? {`, and otherwise as Mermaid. Without `-o`, files write to `<input>.<ext>` (such as `flow.mmd.svg`), while stdin writes to stdout. Output format comes from `-e` first, then the extension of `-o` (`.svg`, `.png`, `.jpg`/`.jpeg`, `.webp`, `.avif`).
+- **Option precedence**: `-c` config object < input document < CLI flags. Top-level CLI overrides (`-t`, `-w`, `-H`, `-b`/`--backgroundColor`, `--font-family`) work for every `charts-rs` chart type as well as Mermaid.
+- **Exit status**: `0` on success, `1` on invalid input, validation failure, render error or IO error, and `2` on CLI usage errors.
+- **Differences from `mmdc`**: `-t`/`--theme` selects `charts-rs` themes (`--list-themes`), with `default` mapped to `light`; `-c` merges `charts-rs` JSON chart options rather than Mermaid JS config (use YAML frontmatter or `%%{init}%%` inside `.mmd` files for Mermaid settings); `--watch`, prebuilt binaries / Homebrew / Docker, `-C` CSS, `-p` puppeteer config, and PDF output are not included.
+
+### Markdown documents
+
+Passing a `.md` or `.markdown` input scans fenced code blocks tagged with `mermaid` (when compiled with the `mermaid` feature), `dot` or `graphviz` (when compiled with the `dot` feature), `charts-rs`, or `chart` (JSON documents with a top-level `"type"` key). Other languages and outer nested fences (such as a four-backtick block containing a triple-backtick example) are left untouched:
+
+```sh
+# Render chart blocks to content-hashed SVG files next to out/README.md
+charts-rs -i README.md -o out/
+
+# Put raster PNG images in out/img/ (relative to the output Markdown file)
+charts-rs -i README.md -o out/ -a img -e png
+
+# Embed rendered SVGs inline in the output Markdown, or write inline SVG to stdout
+charts-rs -i README.md --inline -o README.rendered.md
+charts-rs -i README.md -o - > README.rendered.md
+
+# Validate every chart block in Markdown files with absolute line numbers
+charts-rs --check docs/*.md
+```
+
+- **Caching & output**: external filenames are `<chart_type>-<hash>.<ext>`, hashed from the chart type, resolved options, and library version. If an image file already exists at the destination path, rendering is skipped (`cached`). To avoid accidental data loss, `-o` refuses to overwrite the input Markdown file.
+- **Per-block error handling**: invalid blocks do not abort processing; each failing block is kept verbatim preceded by an HTML diagnostic comment (`<!-- charts-rs: line N: ... -->`) and reported with its 1-based line number in the Markdown file, exiting with status `1`.
+
+From Rust without performing filesystem IO, call [`render_markdown`](https://docs.rs/charts-rs):
+
+```rust
+use charts_rs::{MarkdownOptions, render_markdown};
+
+let md = r#"
+# Report
+
+~~~charts-rs
+{"type": "bar", "series_list": [{"name": "A", "data": [10, 20]}], "x_axis_data": ["X", "Y"]}
+~~~
+"#;
+
+let out = render_markdown(md, &MarkdownOptions::default());
+assert!(out.issues.is_empty());
+assert!(out.markdown.contains("<svg"));
+```
 
 ## Fonts
 

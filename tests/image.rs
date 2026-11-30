@@ -910,6 +910,10 @@ fn generate_image() {
     let buf = svg_to_png(&aligned.svg().unwrap()).unwrap();
     common::save_asset("image/multi-aligned.png", &buf);
 
+    let grid = MultiChart::from_json(include_str!("../asset/multi_chart/grid.json")).unwrap();
+    let buf = svg_to_png(&grid.svg().unwrap()).unwrap();
+    common::save_asset("image/multi-grid.png", &buf);
+
     // theme preview image for shadcn
     let shadcn_chart = MultiChart::from_json(
         &multi_chart_json.replace(r###""theme": "grafana""###, r###""theme": "shadcn""###),
@@ -1265,6 +1269,36 @@ fn generate_image() {
                 .unwrap(),
         ),
         (
+            "bar-lollipop",
+            BarChart::from_json(include_str!("../asset/bar_chart/lollipop.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
+            "horizontal-bar-dumbbell",
+            HorizontalBarChart::from_json(include_str!(
+                "../asset/horizontal_bar_chart/dumbbell.json"
+            ))
+            .unwrap()
+            .svg()
+            .unwrap(),
+        ),
+        (
+            "box-plot-violin",
+            BoxPlotChart::from_json(include_str!("../asset/box_plot_chart/violin.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
+            "line-slope",
+            LineChart::from_json(include_str!("../asset/line_chart/slope.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
             "scatter-regression",
             ScatterChart::from_json(include_str!("../asset/scatter_chart/regression.json"))
                 .unwrap()
@@ -1323,6 +1357,13 @@ fn generate_image() {
             chart.svg().unwrap()
         }),
         (
+            "map-bubble",
+            charts_rs::MapChart::from_json(include_str!("../asset/map_chart/bubble.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
             "lines",
             charts_rs::LinesChart::from_json(include_str!("../asset/lines_chart/flows.json"))
                 .unwrap()
@@ -1336,6 +1377,29 @@ fn generate_image() {
                 .svg()
                 .unwrap(),
         ),
+        (
+            "stat",
+            charts_rs::StatChart::from_json(include_str!("../asset/stat_chart/basic.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
+            "timeline",
+            charts_rs::TimelineChart::from_json(include_str!("../asset/timeline_chart/basic.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
+        (
+            "word-cloud",
+            charts_rs::WordCloudChart::from_json(include_str!(
+                "../asset/word_cloud_chart/basic.json"
+            ))
+            .unwrap()
+            .svg()
+            .unwrap(),
+        ),
         ("sankey-vertical", {
             let mut chart = charts_rs::SankeyChart::from_json(include_str!(
                 "../asset/sankey_chart/integration.json"
@@ -1344,6 +1408,13 @@ fn generate_image() {
             chart.orient = Some("vertical".to_string());
             chart.svg().unwrap()
         }),
+        (
+            "bar-sketch",
+            charts_rs::BarChart::from_json(include_str!("../asset/bar_chart/sketch.json"))
+                .unwrap()
+                .svg()
+                .unwrap(),
+        ),
     ] {
         let buf = svg_to_png(&chart).unwrap();
         common::save_asset(&format!("image/{name}.png"), &buf);
@@ -1449,8 +1520,61 @@ fn generate_mermaid_image() {
             "mermaid-pie-many-slices",
             include_str!("../asset/mermaid_chart/pie_many_slices.json"),
         ),
+        (
+            "mermaid-timeline",
+            include_str!("../asset/mermaid_chart/timeline.json"),
+        ),
+        (
+            "mermaid-packet",
+            include_str!("../asset/mermaid_chart/packet.json"),
+        ),
+        (
+            "mermaid-kanban",
+            include_str!("../asset/mermaid_chart/kanban.json"),
+        ),
+        (
+            "mermaid-git-graph",
+            include_str!("../asset/mermaid_chart/git_graph.json"),
+        ),
+        (
+            "mermaid-block",
+            include_str!("../asset/mermaid_chart/block.json"),
+        ),
+        (
+            "mermaid-architecture",
+            include_str!("../asset/mermaid_chart/architecture.json"),
+        ),
+        (
+            "mermaid-sketch",
+            include_str!("../asset/mermaid_chart/sketch_flowchart.json"),
+        ),
+        (
+            "mermaid-theme-variables",
+            include_str!("../asset/mermaid_chart/theme_variables.json"),
+        ),
     ] {
         let svg = MermaidChart::from_json(json).unwrap().svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "dot", feature = "png"))]
+fn generate_dot_image() {
+    use charts_rs::{DotChart, svg_to_png};
+
+    for (name, json) in [
+        (
+            "dot-digraph",
+            include_str!("../asset/dot_chart/digraph_architecture.json"),
+        ),
+        (
+            "dot-graph",
+            include_str!("../asset/dot_chart/undirected_network.json"),
+        ),
+    ] {
+        let svg = DotChart::from_json(json).unwrap().svg().unwrap();
         let buf = svg_to_png(&svg).unwrap();
         common::save_asset(&format!("image/{name}.png"), &buf);
     }

@@ -261,3 +261,97 @@ fn bar_chart_dense_single_series() {
         common::assert_bars_in_x_bands(&svg, categories);
     }
 }
+
+#[test]
+fn bar_chart_lollipop_json() {
+    let chart = BarChart::from_json(include_str!("../asset/bar_chart/lollipop.json")).unwrap();
+    let svg = chart.svg().unwrap();
+    let dot_count = svg
+        .split("<circle")
+        .skip(1)
+        .filter(|t| t.contains("data-series="))
+        .count();
+    assert_eq!(7, dot_count, "expected 7 lollipop circles");
+    common::assert_snapshot!("bar_chart/lollipop_json.svg", svg);
+}
+
+#[test]
+fn bar_chart_dumbbell_json() {
+    let chart = BarChart::from_json(include_str!("../asset/bar_chart/dumbbell.json")).unwrap();
+    let svg = chart.svg().unwrap();
+    let connector_count = svg
+        .split("<line")
+        .skip(1)
+        .filter(|t| t.contains(r#"stroke-width="3""#))
+        .count();
+    assert_eq!(5, connector_count, "expected 5 dumbbell connectors");
+    common::assert_snapshot!("bar_chart/dumbbell_json.svg", svg);
+}
+
+#[test]
+fn bar_chart_background_color_from_json() {
+    let chart = BarChart::from_json(
+        r##"{"background_color": "#123456", "series_list": [{"name": "a", "data": [1.0, 2.0]}], "x_axis_data": ["x", "y"]}"##,
+    )
+    .unwrap();
+    assert_eq!(chart.background_color, charts_rs::Color::from("#123456"));
+    let svg = chart.svg().unwrap();
+    assert!(svg.to_ascii_lowercase().contains("#123456"));
+}
+
+#[test]
+fn bar_chart_sketch_json_and_inheritance() {
+    let json = include_str!("../asset/bar_chart/sketch.json");
+    let chart1 = BarChart::from_json(json).unwrap();
+    let chart2 = BarChart::from_json(json).unwrap();
+    let svg1 = chart1.svg().unwrap();
+    let svg2 = chart2.svg().unwrap();
+    assert_eq!(svg1, svg2, "sketch rendering must be deterministic");
+    assert!(
+        svg1.contains(" C "),
+        "sketch bars/lines must emit curved paths"
+    );
+    common::assert_snapshot!("bar_chart/sketch_json.svg", svg1);
+
+    let mut diff_seed = chart1.clone();
+    diff_seed.sketch = Some(charts_rs::SketchConfig {
+        seed: 999,
+        ..Default::default()
+    });
+    assert_ne!(svg1, diff_seed.svg().unwrap());
+
+    let mut zero_rough = chart1.clone();
+    zero_rough.sketch = Some(charts_rs::SketchConfig {
+        roughness: 0.0,
+        font_family: Some("Comic Sans MS".to_string()),
+        ..Default::default()
+    });
+    let zero_svg = zero_rough.svg().unwrap();
+    assert!(zero_svg.contains("Comic Sans MS"));
+    assert!(!zero_svg.contains(" C "));
+
+    let multi = charts_rs::MultiChart::from_json(
+        r###"{
+            "sketch": true,
+            "child_charts": [
+                {"type": "bar", "x_axis_data": ["A", "B"], "series_list": [{"name": "S", "data": [10, 20]}]},
+                {"type": "bar", "sketch": false, "x_axis_data": ["A", "B"], "series_list": [{"name": "S", "data": [10, 20]}]}
+            ]
+        }"###,
+    )
+    .unwrap();
+    let multi_svg = multi.svg().unwrap();
+    assert!(multi_svg.contains(" C "));
+    assert!(multi_svg.contains("<rect"));
+
+    let mut rust_multi = charts_rs::MultiChart::new();
+    rust_multi.sketch = Some(charts_rs::SketchConfig::default());
+    rust_multi.add(charts_rs::ChildChart::Bar(
+        BarChart::new(
+            vec![("S", vec![10.0, 20.0]).into()],
+            vec!["A".into(), "B".into()],
+        ),
+        None,
+    ));
+    assert!(rust_multi.svg().unwrap().contains(" C "));
+}

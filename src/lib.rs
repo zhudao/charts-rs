@@ -14,23 +14,31 @@
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Charts supports twenty-eight chart types plus `MultiChart` composition (29
+//! Charts supports thirty-one chart types plus `MultiChart` composition (32
 //! default type names): bar, horizontal bar, line, lines, pie, radar, scatter,
 //! candlestick, table, heatmap, funnel, waterfall, multi chart, calendar,
-//! gauge, bullet, treemap, box plot, sunburst, sankey, tree, graph, parallel,
-//! theme river, histogram, polar bar, chord, gantt and map.
+//! gauge, bullet, stat, timeline, treemap, box plot, sunburst, sankey, tree,
+//! graph, parallel, theme river, histogram, polar bar, chord, gantt, map and
+//! word cloud.
 //!
 //! With the optional `mermaid` feature enabled (zero extra dependencies), it
-//! also renders 13 Mermaid diagram types (`flowchart` / `graph`,
+//! also renders 19 Mermaid diagram types (`flowchart` / `graph`,
 //! `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram` /
 //! `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`,
-//! `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`, and
-//! `treemap-beta` / `treemap`) to pure SVG via `MermaidChart`, `mermaid_to_svg`,
+//! `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`, `treemap-beta` /
+//! `treemap`, `timeline`, `packet-beta` / `packet`, `kanban`, `gitGraph`,
+//! `block-beta` / `block`, and `architecture-beta` / `architecture`) to pure SVG via `MermaidChart`, `mermaid_to_svg`,
 //! `mermaid_to_svg_with_theme`, and `mermaid_validate`. It supports YAML
 //! frontmatter / `%%{init}%%` configuration passthrough, `accTitle` /
 //! `accDescr` SVG accessibility metadata, safe `click` hyperlinks (controllable
 //! via `MermaidChart.allow_links`), v11 `@{ shape }` node syntax, and multiline
 //! Markdown strings.
+//!
+//! With the optional `dot` feature enabled (zero extra dependencies), it also
+//! renders Graphviz DOT diagrams (`digraph` via layered Sugiyama layout and
+//! `graph` / `layout=neato|circo` via force-directed or circular layout) to
+//! pure SVG via `DotChart`, `dot_to_svg`, `dot_to_svg_with_theme`, and
+//! `dot_validate`.
 //!
 //! It supports ten built-in themes and is very easy to use.
 //! Each attribute can be customized, it can be saved as svg, png, jpeg,
@@ -436,7 +444,7 @@
 //!
 //! With the optional `mermaid` feature enabled (`charts-rs = { version = "2", features = ["mermaid"] }`),
 //! `mermaid_to_svg`, `mermaid_to_svg_with_theme`, `mermaid_validate`, and `MermaidChart` render
-//! and validate 13 Mermaid diagram types directly to pure SVG — including YAML frontmatter /
+//! and validate 19 Mermaid diagram types directly to pure SVG — including YAML frontmatter /
 //! `%%{init}%%` config passthrough (`fontFamily`, `flowchart.{curve,nodeSpacing,rankSpacing}`,
 //! `sequence.{mirrorActors,showSequenceNumbers}`, `xyChart.showLegend`), `accTitle` / `accDescr`
 //! accessibility tags, protocol-allowlisted `click` links (toggleable with
@@ -456,6 +464,27 @@
 //! # }
 //! ```
 //!
+//! # Graphviz DOT diagrams
+//!
+//! With the optional `dot` feature enabled (`charts-rs = { version = "2", features = ["dot"] }`),
+//! `dot_to_svg`, `dot_to_svg_with_theme`, `dot_validate`, and `DotChart` validate and render
+//! Graphviz `digraph` and `graph` diagrams directly to pure SVG — including `subgraph cluster_*`,
+//! `rankdir`, `rank=same`, `record` / `Mrecord` and HTML `<table ...>` port anchors, CSS/HSV colors,
+//! and protocol-allowlisted hyperlinks (`DotChart.allow_links`, defaulting to `false`):
+//! ```rust
+//! # #[cfg(feature = "dot")]
+//! # {
+//! use charts_rs::{DotChart, dot_to_svg, dot_validate};
+//! let src = "digraph { rankdir=LR; Client -> Gateway -> Database; }";
+//! dot_validate(src).unwrap();
+//! let svg = dot_to_svg(src).unwrap();
+//! assert!(svg.starts_with("<svg"));
+//!
+//! let chart = DotChart::new(src);
+//! assert!(!chart.allow_links);
+//! # }
+//! ```
+//!
 //! # Discovery, JSON Schema & unified dispatch (MCP / LLM ready)
 //!
 //! For dynamic callers such as MCP servers or LLM tools, [`list_chart_types`],
@@ -466,7 +495,7 @@
 //! two-tier Draft 2020-12 JSON Schemas (`Essential` and `Full`) populated
 //! from `docs/json.md`, structured multi-issue validation, and resource-bounded
 //! SVG rendering. With the `mermaid` feature enabled, [`mermaid_capabilities`]
-//! also returns a `Serialize`-able [`MermaidCapabilities`] summary of the 13
+//! also returns a `Serialize`-able [`MermaidCapabilities`] summary of the 19
 //! canonical diagrams, aliases, unsupported diagrams, v11 shapes, init config
 //! keys, features, and limitations:
 //! ```rust

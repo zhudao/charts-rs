@@ -78,6 +78,46 @@ pub enum SeriesCategory {
     Bar,
 }
 
+/// How the bar series of a bar chart are drawn.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BarStyle {
+    /// Solid rectangular bars (default).
+    #[default]
+    Bar,
+    /// A thin stem from the baseline with a circle head at the value.
+    Lollipop,
+    /// Dots at each series' value per category joined by a connecting line.
+    Dumbbell,
+}
+
+/// How a box plot chart renders each category's distribution.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BoxPlotStyle {
+    /// Classic Tukey box-and-whisker (`[min, q1, median, q3, max]`).
+    #[default]
+    Box,
+    /// Mirrored 1D kernel density contour (violin plot), optionally overlaid
+    /// with an inner IQR box and median dot.
+    Violin,
+}
+
+/// Which line endpoints carry inline series labels on a [`crate::LineChart`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EndLabelPosition {
+    /// Do not draw endpoint labels (default).
+    #[default]
+    None,
+    /// Label only the last valid point of each series (right side).
+    End,
+    /// Label only the first valid point of each series (left side).
+    Start,
+    /// Label both first and last valid points (slope-chart layout).
+    Both,
+}
+
 /// Where a stepped line changes from the value of one point to the next.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LineStep {
@@ -360,6 +400,32 @@ pub struct AnimationConfig {
     /// Stagger delay in milliseconds between each column (bars), series
     /// (lines), slice (pie), or ring level (sunburst) (default: 80).
     pub delay: u32,
+}
+
+/// Configuration for hand-drawn / Excalidraw-style sketch rendering.
+///
+/// When enabled on a chart (`chart.sketch = Some(SketchConfig::default())` or
+/// `"sketch": true`), geometric strokes and contours are converted into
+/// deterministic multi-pass hand-drawn SVG paths seeded by `seed`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct SketchConfig {
+    /// Amplitude multiplier for stroke wobble and overshoot (default: `1.0`).
+    /// Clamped to non-negative values; `0.0` removes displacement.
+    pub roughness: f32,
+    /// Deterministic PRNG seed so repeated renders stay identical (default: `42`).
+    pub seed: u64,
+    /// Optional font family override applied to chart text elements in sketch mode.
+    pub font_family: Option<String>,
+}
+
+impl Default for SketchConfig {
+    fn default() -> Self {
+        Self {
+            roughness: 1.0,
+            seed: 42,
+            font_family: None,
+        }
+    }
 }
 
 impl Default for AnimationConfig {

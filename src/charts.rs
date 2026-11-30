@@ -53,6 +53,8 @@ mod color;
 mod common;
 mod compact;
 mod component;
+#[cfg(feature = "dot")]
+mod dot;
 #[cfg(feature = "raster")]
 mod encoder;
 mod error;
@@ -64,9 +66,12 @@ mod graph_chart;
 mod heatmap_chart;
 mod histogram_chart;
 mod horizontal_bar_chart;
+mod kde;
+pub(crate) mod layout;
 mod line_chart;
 mod lines_chart;
 mod map_chart;
+mod markdown;
 #[cfg(feature = "mermaid")]
 mod mermaid;
 mod multi_chart;
@@ -80,27 +85,32 @@ mod sankey_chart;
 mod scatter_chart;
 mod schema;
 mod schema_doc;
+mod sketch;
+mod stat_chart;
 mod sunburst_chart;
 mod table_chart;
 mod theme;
 mod theme_river_chart;
+mod timeline_chart;
 mod tree_chart;
 mod treemap_chart;
 mod util;
 mod waterfall_chart;
+mod word_cloud_chart;
 mod x_axis;
 
 pub use bar_chart::BarChart;
 pub use base::ChartBase;
-pub use box_plot_chart::{BoxPlotChart, BoxPlotSeries};
+pub use box_plot_chart::{BoxPlotChart, BoxPlotSeries, ViolinSeries};
 pub use bullet_chart::{Bullet, BulletChart};
 pub use canvas::Canvas;
 pub use color::Color;
 pub use common::{
-    Align, AnimationConfig, AxisLabelOverflow, AxisScale, AxisType, Fill, FontConfig, GridConfig,
-    LegendConfig, LineStep, MarkArea, MarkLine, MarkLineCategory, MarkPoint, MarkPointCategory,
-    Position, Series, SeriesBand, SeriesCategory, SeriesConfig, SeriesLabel, SeriesLabelConfig,
-    Symbol, TextConfig, TitleConfig, TooltipConfig, XAxisConfig, YAxisConfig,
+    Align, AnimationConfig, AxisLabelOverflow, AxisScale, AxisType, BarStyle, BoxPlotStyle,
+    EndLabelPosition, Fill, FontConfig, GridConfig, LegendConfig, LineStep, MarkArea, MarkLine,
+    MarkLineCategory, MarkPoint, MarkPointCategory, Position, Series, SeriesBand, SeriesCategory,
+    SeriesConfig, SeriesLabel, SeriesLabelConfig, SketchConfig, Symbol, TextConfig, TitleConfig,
+    TooltipConfig, XAxisConfig, YAxisConfig,
 };
 pub use compact::compact_svg;
 pub use component::{
@@ -115,6 +125,8 @@ pub use error::{Error, Result};
 pub use calendar_chart::CalendarChart;
 pub use candlestick_chart::{CandlestickChart, CandlestickStyle};
 pub use chord_chart::{ChordChart, ChordLink, ChordNode};
+#[cfg(feature = "dot")]
+pub use dot::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
 pub use font::{
     DEFAULT_FONT_DATA, DEFAULT_FONT_FAMILY, add_fonts, get_font_families, measure_text_width_family,
 };
@@ -127,7 +139,12 @@ pub use histogram_chart::HistogramChart;
 pub use horizontal_bar_chart::HorizontalBarChart;
 pub use line_chart::LineChart;
 pub use lines_chart::{FlowLine, LinesChart};
-pub use map_chart::{MapChart, MapProjection, MapRegion, list_geo_json, register_geo_json};
+pub use map_chart::{
+    MapChart, MapPoint, MapProjection, MapRegion, list_geo_json, register_geo_json,
+};
+pub use markdown::{
+    MarkdownImage, MarkdownIssue, MarkdownMode, MarkdownOptions, MarkdownOutput, render_markdown,
+};
 #[cfg(feature = "mermaid")]
 pub use mermaid::{
     MermaidCapabilities, MermaidChart, mermaid_capabilities, mermaid_to_svg,
@@ -150,6 +167,7 @@ pub use schema::{
     render_chart_from_json_with_limits, render_chart_from_value,
     render_chart_from_value_with_limits, validate_chart_json, validate_chart_json_with_limits,
 };
+pub use stat_chart::{StatChart, StatItem};
 pub use sunburst_chart::{SunburstChart, SunburstData};
 pub use table_chart::{
     SparklineType, TableBodyConfig, TableCellStyle, TableChart, TableHeaderConfig, TableSparkline,
@@ -161,12 +179,14 @@ pub use theme::{
     list_themes,
 };
 pub use theme_river_chart::ThemeRiverChart;
+pub use timeline_chart::{TimelineChart, TimelinePeriod};
 pub use tree_chart::{TreeChart, TreeData};
 pub use treemap_chart::TreemapChart;
 #[doc(hidden)]
 pub use util::{AxisValues, convert_to_points, get_quadrant};
 pub use util::{Box, Margin, NIL_VALUE, Point, format_string};
 pub use waterfall_chart::{WaterfallChart, WaterfallData};
+pub use word_cloud_chart::{WordCloudChart, WordCloudItem};
 
 /// Behavior shared by every chart type, so mixed charts can be held and
 /// rendered uniformly (e.g. `Vec<Box<dyn Chart>>`).
@@ -217,12 +237,15 @@ impl_chart!(
     RadarChart,
     SankeyChart,
     ScatterChart,
+    StatChart,
     SunburstChart,
     TableChart,
     ThemeRiverChart,
+    TimelineChart,
     TreeChart,
     TreemapChart,
     WaterfallChart,
+    WordCloudChart,
 );
 
 #[cfg(feature = "mermaid")]
@@ -232,5 +255,15 @@ impl Chart for MermaidChart {
     }
     fn from_json(json: &str) -> Result<Self> {
         MermaidChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "dot")]
+impl Chart for DotChart {
+    fn svg(&self) -> Result<String> {
+        DotChart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        DotChart::from_json(json)
     }
 }

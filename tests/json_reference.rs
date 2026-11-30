@@ -26,11 +26,13 @@ fn render(chart: &str, json: &str) -> Result<String> {
         "pie" => PieChart::from_json(json)?.svg(),
         "radar" => RadarChart::from_json(json)?.svg(),
         "scatter" => ScatterChart::from_json(json)?.svg(),
+        "stat" => StatChart::from_json(json)?.svg(),
         "candlestick" => CandlestickChart::from_json(json)?.svg(),
         "table" => TableChart::from_json(json)?.svg(),
         "heatmap" => HeatmapChart::from_json(json)?.svg(),
         "funnel" => FunnelChart::from_json(json)?.svg(),
         "waterfall" => WaterfallChart::from_json(json)?.svg(),
+        "word_cloud" => WordCloudChart::from_json(json)?.svg(),
         "calendar" => CalendarChart::from_json(json)?.svg(),
         "gauge" => GaugeChart::from_json(json)?.svg(),
         "treemap" => TreemapChart::from_json(json)?.svg(),
@@ -41,6 +43,7 @@ fn render(chart: &str, json: &str) -> Result<String> {
         "graph" => GraphChart::from_json(json)?.svg(),
         "parallel" => ParallelChart::from_json(json)?.svg(),
         "theme_river" => ThemeRiverChart::from_json(json)?.svg(),
+        "timeline" => TimelineChart::from_json(json)?.svg(),
         "histogram" => HistogramChart::from_json(json)?.svg(),
         "polar_bar" => PolarBarChart::from_json(json)?.svg(),
         "chord" => ChordChart::from_json(json)?.svg(),
@@ -48,6 +51,8 @@ fn render(chart: &str, json: &str) -> Result<String> {
         "map" => MapChart::from_json(json)?.svg(),
         #[cfg(feature = "mermaid")]
         "mermaid" => MermaidChart::from_json(json)?.svg(),
+        #[cfg(feature = "dot")]
+        "dot" => DotChart::from_json(json)?.svg(),
         "multi" => MultiChart::from_json(json)?.svg(),
         other => panic!("no chart for the example `{other}`"),
     }
@@ -60,14 +65,18 @@ fn reference_examples_render() {
         ("docs/json-zh.md", include_str!("../docs/json-zh.md")),
     ] {
         let examples = examples(page);
-        // One for each of the 30 JSON chart types (28 core charts + multi + mermaid).
+        // One for each of the 34 JSON chart types (31 core charts + multi + mermaid + dot).
         let mut charts: Vec<&str> = examples.iter().map(|(chart, _)| *chart).collect();
         charts.sort_unstable();
         charts.dedup();
-        assert_eq!(30, charts.len(), "{name}: {charts:?}");
+        assert_eq!(34, charts.len(), "{name}: {charts:?}");
         for (chart, json) in examples {
             #[cfg(not(feature = "mermaid"))]
             if chart == "mermaid" {
+                continue;
+            }
+            #[cfg(not(feature = "dot"))]
+            if chart == "dot" {
                 continue;
             }
             let svg = render(chart, json).unwrap_or_else(|e| panic!("{name}: {chart}: {e}"));
@@ -80,10 +89,14 @@ fn reference_examples_render() {
                 "{name}: {chart}"
             );
             // The example shows data, not an empty frame.
-            let shapes = ["<rect", "<path", "<circle", "<polygon", "<polyline"]
-                .iter()
-                .map(|tag| svg.matches(tag).count())
-                .sum::<usize>();
+            let shapes = if chart == "word_cloud" {
+                svg.matches("<text").count()
+            } else {
+                ["<rect", "<path", "<circle", "<polygon", "<polyline"]
+                    .iter()
+                    .map(|tag| svg.matches(tag).count())
+                    .sum::<usize>()
+            };
             assert!(shapes > 3, "{name}: {chart} draws {shapes} shapes");
         }
     }

@@ -12,11 +12,10 @@
 
 use super::component::{
     Arrow, Axis, Bubble, Circle, Component, Grid, LEGEND_WIDTH, Legend, Line, Pie, Polygon,
-    Polyline, Rect, Ribbon, Sector, Shape, SmoothBand, SmoothLine, SmoothLineFill, StraightLine,
-    StraightLineFill, Text, write_svg_close, write_svg_open_with_view_box,
+    Polyline, RawPath, Rect, Ribbon, Sector, Shape, SmoothBand, SmoothLine, SmoothLineFill,
+    StraightLine, StraightLineFill, Text, write_link_open_svg, write_svg_close,
+    write_svg_open_with_view_box,
 };
-#[cfg(feature = "mermaid")]
-use super::component::{RawPath, write_link_open_svg};
 
 use super::common::TextConfig;
 use super::{measure_text_width_family, util::*};
@@ -46,6 +45,8 @@ pub struct Canvas {
     pub margin: Box,
     /// Emit compact SVG (see [`compact_svg`](crate::compact_svg)).
     pub compact: bool,
+    /// Optional hand-drawn sketch rendering configuration.
+    pub(crate) sketch: Option<super::common::SketchConfig>,
     /// Logical `viewBox` dimensions when viewport `width`/`height` are scaled.
     pub(crate) view_box: Option<(f32, f32)>,
     // The texts written over the components when the canvas is turned into
@@ -120,6 +121,7 @@ impl Canvas {
             components: Rc::new(RefCell::new(vec![])),
             margin: Box::default(),
             compact: false,
+            sketch: None,
             view_box: None,
             texts: Rc::new(vec![]),
         }
@@ -149,6 +151,7 @@ impl Canvas {
             x: self.x,
             y: self.y,
             compact: self.compact,
+            sketch: self.sketch.clone(),
             view_box: self.view_box,
             texts: Rc::clone(&self.texts),
         }
@@ -168,6 +171,7 @@ impl Canvas {
             x: self.x,
             y: self.y,
             compact: self.compact,
+            sketch: self.sketch.clone(),
             view_box: self.view_box,
             texts: Rc::clone(&self.texts),
         }
@@ -509,14 +513,14 @@ impl Canvas {
         b
     }
     /// Appends a raw SVG path component to the canvas.
-    #[cfg(feature = "mermaid")]
+    #[allow(dead_code)]
     pub(crate) fn raw_path(&mut self, mut path: RawPath) {
         path.offset.0 += self.margin.left;
         path.offset.1 += self.margin.top;
         self.append(Component::RawPath(path));
     }
     /// Opens an SVG `<a href="...">` hyperlink wrapper around subsequent components.
-    #[cfg(feature = "mermaid")]
+    #[allow(dead_code)]
     pub(crate) fn push_link_open(
         &mut self,
         href: String,
@@ -530,7 +534,7 @@ impl Canvas {
         });
     }
     /// Closes the most recently opened SVG `<a>` hyperlink wrapper.
-    #[cfg(feature = "mermaid")]
+    #[allow(dead_code)]
     pub(crate) fn push_link_close(&mut self) {
         self.append(Component::LinkClose);
     }
@@ -557,22 +561,35 @@ impl Canvas {
             self.view_box,
         );
         out.push_str(prefix);
+        let (vb_w, vb_h) = self.view_box.unwrap_or((self.width, self.height));
         let mut grad_seen = HashSet::new();
         for (i, c) in components.iter().enumerate() {
             if i > 0 || !prefix.is_empty() {
                 out.push('\n');
             }
-            write_component(c, &mut out, &mut grad_seen)?;
+            match &self.sketch {
+                Some(cfg) => super::sketch::write_component_sketch(
+                    c,
+                    &mut out,
+                    &mut grad_seen,
+                    cfg,
+                    i,
+                    (vb_w, vb_h),
+                )?,
+                None => write_component(c, &mut out, &mut grad_seen)?,
+            }
         }
         // The texts over the chart come last, on top of everything else.
-        let (vb_w, vb_h) = self.view_box.unwrap_or((self.width, self.height));
         let mut written = !components.is_empty() || !prefix.is_empty();
         for text in self.texts.iter() {
             if let Some(text) = text.text(vb_w, vb_h) {
                 if written {
                     out.push('\n');
                 }
-                text.write_svg(&mut out);
+                match &self.sketch {
+                    Some(cfg) => super::sketch::write_overlay_text_sketch(&mut out, &text, cfg),
+                    None => text.write_svg(&mut out),
+                }
                 written = true;
             }
         }
@@ -617,15 +634,12 @@ fn write_component(c: &Component, out: &mut String, grad_seen: &mut HashSet<Stri
         Component::Sector(c) => out.push_str(&c.svg_with_grad_seen(Some(grad_seen))),
         Component::Ribbon(c) => out.push_str(&c.svg_with_grad_seen(Some(grad_seen))),
         Component::Shape(c) => c.write_svg(out),
-        #[cfg(feature = "mermaid")]
         Component::RawPath(c) => c.write_svg(out),
-        #[cfg(feature = "mermaid")]
         Component::LinkOpen {
             href,
             target,
             tooltip,
         } => write_link_open_svg(out, href, target.as_deref(), tooltip.as_deref()),
-        #[cfg(feature = "mermaid")]
         Component::LinkClose => out.push_str("</a>"),
     }
     Ok(())

@@ -10,25 +10,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "dot")]
+use super::DotChart;
 #[cfg(feature = "mermaid")]
 use super::MermaidChart;
 use super::base::{overlay_texts, reserved_margin, with_plot_edges};
 use super::canvas;
-use super::common::TextConfig;
+use super::common::{SketchConfig, TextConfig};
 use super::component::Rect;
 use super::component::generate_svg;
 use super::font::DEFAULT_FONT_FAMILY;
 use super::params::{
     get_bool_from_value, get_color_from_value, get_f32_from_value, get_margin_from_value,
-    get_texts_from_value,
+    get_sketch_from_value, get_texts_from_value, get_usize_from_value,
 };
 use super::theme::{get_default_theme_name, get_theme};
 use super::{
     BarChart, BoxPlotChart, BulletChart, CalendarChart, CandlestickChart, ChordChart, FunnelChart,
     GanttChart, GaugeChart, GraphChart, HeatmapChart, HistogramChart, HorizontalBarChart,
     LineChart, LinesChart, MapChart, ParallelChart, PieChart, PolarBarChart, RadarChart,
-    SankeyChart, ScatterChart, SunburstChart, TableChart, ThemeRiverChart, TreeChart, TreemapChart,
-    WaterfallChart,
+    SankeyChart, ScatterChart, StatChart, SunburstChart, TableChart, ThemeRiverChart,
+    TimelineChart, TreeChart, TreemapChart, WaterfallChart, WordCloudChart,
 };
 use super::{Box, Color};
 
@@ -93,9 +95,18 @@ pub enum ChildChart {
     Lines(LinesChart, Option<(f32, f32)>),
     /// A bullet chart child.
     Bullet(BulletChart, Option<(f32, f32)>),
+    /// A stat chart child.
+    Stat(StatChart, Option<(f32, f32)>),
+    /// A timeline chart child.
+    Timeline(TimelineChart, Option<(f32, f32)>),
+    /// A word cloud chart child.
+    WordCloud(WordCloudChart, Option<(f32, f32)>),
     /// A Mermaid diagram child (requires the `mermaid` feature).
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidChart, Option<(f32, f32)>),
+    /// A Graphviz DOT diagram child (requires the `dot` feature).
+    #[cfg(feature = "dot")]
+    Dot(DotChart, Option<(f32, f32)>),
 }
 /// Several charts composed into one SVG: children are stacked vertically
 /// with `gap` between them, or placed at an explicit position.
@@ -112,6 +123,9 @@ pub struct MultiChart {
     /// Emit compact SVG for the composition and every child; see
     /// [`compact_svg`](crate::compact_svg).
     pub compact: bool,
+    /// Optional hand-drawn sketch configuration inherited by child charts
+    /// that do not explicitly set or disable `sketch`.
+    pub sketch: Option<SketchConfig>,
     /// Texts written over the composed chart: a copyright line, a
     /// watermark. A child chart has `texts` of its own, over itself.
     /// The room a text reserves is around the margin: the composition is
@@ -129,6 +143,19 @@ pub struct MultiChart {
     /// histogram, scatter, box plot and waterfall charts, which are not
     /// placed by hand.
     pub align_plots: bool,
+    /// Number of grid columns; `0` (default) disables grid layout and stacks
+    /// children vertically.
+    pub columns: usize,
+    /// Total width of the composed chart (including margins and reserved text
+    /// room) when `columns > 0`.
+    pub width: Option<f32>,
+    /// Vertical gap between grid rows; defaults to `gap`.
+    pub row_gap: Option<f32>,
+    /// Horizontal gap between grid columns; defaults to `gap`.
+    pub column_gap: Option<f32>,
+    /// Per-child `(col_span, row_span)` aligned with `charts`; missing entries
+    /// default to `(1, 1)`.
+    pub spans: Vec<(usize, usize)>,
 }
 struct ChildChartResult {
     svg: String,
@@ -136,15 +163,249 @@ struct ChildChartResult {
     bottom: f32,
 }
 
+macro_rules! with_child_base {
+    ($child:expr, $ident:ident, $body:expr) => {
+        match $child {
+            ChildChart::Bar($ident, _) => $body,
+            ChildChart::Candlestick($ident, _) => $body,
+            ChildChart::HorizontalBar($ident, _) => $body,
+            ChildChart::Line($ident, _) => $body,
+            ChildChart::Pie($ident, _) => $body,
+            ChildChart::Radar($ident, _) => $body,
+            ChildChart::Scatter($ident, _) => $body,
+            ChildChart::Heatmap($ident, _) => $body,
+            ChildChart::Funnel($ident, _) => $body,
+            ChildChart::Waterfall($ident, _) => $body,
+            ChildChart::Calendar($ident, _) => $body,
+            ChildChart::Gauge($ident, _) => $body,
+            ChildChart::Treemap($ident, _) => $body,
+            ChildChart::BoxPlot($ident, _) => $body,
+            ChildChart::Sunburst($ident, _) => $body,
+            ChildChart::Sankey($ident, _) => $body,
+            ChildChart::Tree($ident, _) => $body,
+            ChildChart::Graph($ident, _) => $body,
+            ChildChart::Parallel($ident, _) => $body,
+            ChildChart::ThemeRiver($ident, _) => $body,
+            ChildChart::Histogram($ident, _) => $body,
+            ChildChart::PolarBar($ident, _) => $body,
+            ChildChart::Chord($ident, _) => $body,
+            ChildChart::Gantt($ident, _) => $body,
+            ChildChart::Map($ident, _) => $body,
+            ChildChart::Lines($ident, _) => $body,
+            ChildChart::Bullet($ident, _) => $body,
+            ChildChart::Stat($ident, _) => $body,
+            ChildChart::Timeline($ident, _) => $body,
+            ChildChart::WordCloud($ident, _) => $body,
+            ChildChart::Table($ident, _) => $body,
+            #[cfg(feature = "mermaid")]
+            ChildChart::Mermaid($ident, _) => $body,
+            #[cfg(feature = "dot")]
+            ChildChart::Dot($ident, _) => $body,
+        }
+    };
+}
+
+impl ChildChart {
+    fn position(&self) -> Option<(f32, f32)> {
+        match self {
+            ChildChart::Bar(_, pos)
+            | ChildChart::Candlestick(_, pos)
+            | ChildChart::HorizontalBar(_, pos)
+            | ChildChart::Line(_, pos)
+            | ChildChart::Pie(_, pos)
+            | ChildChart::Radar(_, pos)
+            | ChildChart::Scatter(_, pos)
+            | ChildChart::Heatmap(_, pos)
+            | ChildChart::Funnel(_, pos)
+            | ChildChart::Waterfall(_, pos)
+            | ChildChart::Calendar(_, pos)
+            | ChildChart::Gauge(_, pos)
+            | ChildChart::Treemap(_, pos)
+            | ChildChart::BoxPlot(_, pos)
+            | ChildChart::Sunburst(_, pos)
+            | ChildChart::Sankey(_, pos)
+            | ChildChart::Tree(_, pos)
+            | ChildChart::Graph(_, pos)
+            | ChildChart::Parallel(_, pos)
+            | ChildChart::ThemeRiver(_, pos)
+            | ChildChart::Histogram(_, pos)
+            | ChildChart::PolarBar(_, pos)
+            | ChildChart::Chord(_, pos)
+            | ChildChart::Gantt(_, pos)
+            | ChildChart::Map(_, pos)
+            | ChildChart::Lines(_, pos)
+            | ChildChart::Bullet(_, pos)
+            | ChildChart::Stat(_, pos)
+            | ChildChart::Timeline(_, pos)
+            | ChildChart::WordCloud(_, pos)
+            | ChildChart::Table(_, pos) => *pos,
+            #[cfg(feature = "mermaid")]
+            ChildChart::Mermaid(_, pos) => *pos,
+            #[cfg(feature = "dot")]
+            ChildChart::Dot(_, pos) => *pos,
+        }
+    }
+
+    fn base_width(&self) -> f32 {
+        with_child_base!(self, c, c.width)
+    }
+
+    fn with_inherited_sketch<'a>(
+        &'a self,
+        sketch: &Option<SketchConfig>,
+    ) -> std::borrow::Cow<'a, Self> {
+        if let Some(sk) = sketch {
+            let needs = with_child_base!(self, c, !c.explicit_sketch && c.sketch.is_none());
+            if needs {
+                let mut cloned = self.clone();
+                with_child_base!(&mut cloned, c, c.sketch = Some(sk.clone()));
+                return std::borrow::Cow::Owned(cloned);
+            }
+        }
+        std::borrow::Cow::Borrowed(self)
+    }
+
+    fn measure_height(&self, width: f32, sketch: &Option<SketchConfig>) -> canvas::Result<f32> {
+        let item = self.with_inherited_sketch(sketch);
+        match item.as_ref() {
+            ChildChart::Table(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "mermaid")]
+            ChildChart::Mermaid(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "dot")]
+            ChildChart::Dot(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            other => Ok(with_child_base!(other, c, c.height)),
+        }
+    }
+
+    fn render_at(
+        &self,
+        x: f32,
+        y: f32,
+        width: Option<f32>,
+        sketch: &Option<SketchConfig>,
+    ) -> canvas::Result<ChildChartResult> {
+        let item = self.with_inherited_sketch(sketch);
+        macro_rules! render_regular {
+            ($c:expr) => {{
+                let mut c = $c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                Ok(ChildChartResult {
+                    svg: c.svg()?,
+                    right: c.x + c.width,
+                    bottom: c.y + c.height,
+                })
+            }};
+        }
+        match item.as_ref() {
+            ChildChart::Bar(c, _) => render_regular!(c),
+            ChildChart::Candlestick(c, _) => render_regular!(c),
+            ChildChart::HorizontalBar(c, _) => render_regular!(c),
+            ChildChart::Line(c, _) => render_regular!(c),
+            ChildChart::Pie(c, _) => render_regular!(c),
+            ChildChart::Radar(c, _) => render_regular!(c),
+            ChildChart::Scatter(c, _) => render_regular!(c),
+            ChildChart::Heatmap(c, _) => render_regular!(c),
+            ChildChart::Funnel(c, _) => render_regular!(c),
+            ChildChart::Waterfall(c, _) => render_regular!(c),
+            ChildChart::Calendar(c, _) => render_regular!(c),
+            ChildChart::Gauge(c, _) => render_regular!(c),
+            ChildChart::Treemap(c, _) => render_regular!(c),
+            ChildChart::BoxPlot(c, _) => render_regular!(c),
+            ChildChart::Sunburst(c, _) => render_regular!(c),
+            ChildChart::Sankey(c, _) => render_regular!(c),
+            ChildChart::Tree(c, _) => render_regular!(c),
+            ChildChart::Graph(c, _) => render_regular!(c),
+            ChildChart::Parallel(c, _) => render_regular!(c),
+            ChildChart::ThemeRiver(c, _) => render_regular!(c),
+            ChildChart::Histogram(c, _) => render_regular!(c),
+            ChildChart::PolarBar(c, _) => render_regular!(c),
+            ChildChart::Chord(c, _) => render_regular!(c),
+            ChildChart::Gantt(c, _) => render_regular!(c),
+            ChildChart::Map(c, _) => render_regular!(c),
+            ChildChart::Lines(c, _) => render_regular!(c),
+            ChildChart::Bullet(c, _) => render_regular!(c),
+            ChildChart::Stat(c, _) => render_regular!(c),
+            ChildChart::Timeline(c, _) => render_regular!(c),
+            ChildChart::WordCloud(c, _) => render_regular!(c),
+            ChildChart::Table(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, height) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + c.width,
+                    bottom: c.y + height,
+                })
+            }
+            #[cfg(feature = "mermaid")]
+            ChildChart::Mermaid(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "dot")]
+            ChildChart::Dot(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+        }
+    }
+}
+
 impl MultiChart {
     /// Creates a multi chart from json.
     pub fn from_json(data: &str) -> canvas::Result<MultiChart> {
         let value: serde_json::Value = serde_json::from_str(data)?;
         super::schema::validate(&value, &[super::schema::MULTI_FIELDS])?;
-        // The top-level theme is inherited by every child that does not set
-        // its own.
+        // The top-level theme and sketch are inherited by children that do not set theirs.
         let theme = value.get("theme").cloned();
+        let sketch_val = value.get("sketch").filter(|v| !v.is_null()).cloned();
         let mut multi_chart = MultiChart::new();
+        if let Some(sketch) = get_sketch_from_value(&value, "sketch") {
+            multi_chart.sketch = sketch;
+        }
         if let Some(margin) = get_margin_from_value(&value, "margin") {
             multi_chart.margin = margin;
         }
@@ -159,6 +420,18 @@ impl MultiChart {
         }
         if let Some(align) = get_bool_from_value(&value, "align_plots") {
             multi_chart.align_plots = align;
+        }
+        if let Some(columns) = get_usize_from_value(&value, "columns") {
+            multi_chart.columns = columns;
+        }
+        if let Some(width) = get_f32_from_value(&value, "width") {
+            multi_chart.width = Some(width);
+        }
+        if let Some(row_gap) = get_f32_from_value(&value, "row_gap") {
+            multi_chart.row_gap = Some(row_gap);
+        }
+        if let Some(column_gap) = get_f32_from_value(&value, "column_gap") {
+            multi_chart.column_gap = Some(column_gap);
         }
         // The texts are written in the font of the theme, as those of a
         // chart are, and in the color of its sub-title.
@@ -198,6 +471,9 @@ impl MultiChart {
                     position = Some((x, y));
                 }
 
+                let col_span = get_usize_from_value(item, "col_span").unwrap_or(1);
+                let row_span = get_usize_from_value(item, "row_span").unwrap_or(1);
+
                 // Inject the inherited theme on the parsed value rather than
                 // by string splicing, which produced invalid JSON when the
                 // top level had no theme either.
@@ -213,6 +489,11 @@ impl MultiChart {
                     {
                         obj.insert("theme".to_string(), theme.clone());
                     }
+                    if let Some(sk) = &sketch_val
+                        && !obj.contains_key("sketch")
+                    {
+                        obj.insert("sketch".to_string(), sk.clone());
+                    }
                 }
                 // item is a value parsed from json, so serialization will
                 // not fail in practice; propagate as an error just in case.
@@ -220,7 +501,11 @@ impl MultiChart {
                 macro_rules! child {
                     ($chart:ty, $variant:ident) => {{
                         let chart = <$chart>::from_json(&str)?;
-                        multi_chart.add(ChildChart::$variant(chart, position));
+                        multi_chart.add_with_span(
+                            ChildChart::$variant(chart, position),
+                            col_span,
+                            row_span,
+                        );
                     }};
                 }
                 match chart_type {
@@ -252,8 +537,13 @@ impl MultiChart {
                     "map" => child!(MapChart, Map),
                     "lines" => child!(LinesChart, Lines),
                     "bullet" => child!(BulletChart, Bullet),
+                    "stat" => child!(StatChart, Stat),
+                    "timeline" => child!(TimelineChart, Timeline),
+                    "word_cloud" => child!(WordCloudChart, WordCloud),
                     #[cfg(feature = "mermaid")]
                     "mermaid" => child!(MermaidChart, Mermaid),
+                    #[cfg(feature = "dot")]
+                    "dot" => child!(DotChart, Dot),
                     other => {
                         return Err(canvas::Error::Params {
                             message: format!("unsupported child chart type: {other}"),
@@ -277,11 +567,168 @@ impl MultiChart {
     pub fn add(&mut self, c: ChildChart) {
         self.charts.push(c);
     }
+    /// Adds a child chart with explicit `(col_span, row_span)` for grid mode.
+    pub fn add_with_span(&mut self, c: ChildChart, col_span: usize, row_span: usize) {
+        self.charts.push(c);
+        let idx = self.charts.len() - 1;
+        if self.spans.len() < idx {
+            self.spans.resize(idx, (1, 1));
+        }
+        if self.spans.len() == idx {
+            self.spans.push((col_span, row_span));
+        } else {
+            self.spans[idx] = (col_span, row_span);
+        }
+    }
+    fn layout_grid(
+        &self,
+        arr: &mut Vec<String>,
+        margin_left: f32,
+        margin_top: f32,
+        reserved: &Box,
+    ) -> canvas::Result<(f32, f32)> {
+        struct GridItem {
+            row: usize,
+            col: usize,
+            col_span: usize,
+            row_span: usize,
+            height: f32,
+        }
+
+        let cols = self.columns;
+        let cg = self.column_gap.unwrap_or(self.gap);
+        let rg = self.row_gap.unwrap_or(self.gap);
+
+        let mut grid_indices = vec![];
+        for (i, item) in self.charts.iter().enumerate() {
+            if item.position().is_none() {
+                let (raw_c, raw_r) = self.spans.get(i).copied().unwrap_or((1, 1));
+                grid_indices.push((i, raw_c.clamp(1, cols), raw_r.max(1)));
+            }
+        }
+
+        let cell_w = if let Some(total_w) = self.width {
+            let content_w = total_w - margin_left - self.margin.right - reserved.right;
+            ((content_w - cg * (cols - 1) as f32) / cols as f32).max(1.0)
+        } else {
+            let mut max_w = 0.0_f32;
+            for &(i, span_c, _) in &grid_indices {
+                let w = (self.charts[i].base_width() - cg * (span_c - 1) as f32) / span_c as f32;
+                max_w = max_w.max(w);
+            }
+            max_w.max(1.0)
+        };
+
+        let mut occupied: Vec<Vec<bool>> = vec![];
+        let mut cur_row = 0usize;
+        let mut cur_col = 0usize;
+        let mut placements: Vec<Option<GridItem>> = (0..self.charts.len()).map(|_| None).collect();
+
+        for &(idx, span_c, span_r) in &grid_indices {
+            let mut r = cur_row;
+            let mut c = cur_col;
+            loop {
+                if c + span_c > cols {
+                    r += 1;
+                    c = 0;
+                    continue;
+                }
+                if occupied.len() < r + span_r {
+                    occupied.resize(r + span_r, vec![false; cols]);
+                }
+                let fits = (r..r + span_r).all(|rr| (c..c + span_c).all(|cc| !occupied[rr][cc]));
+                if fits {
+                    for occ_row in &mut occupied[r..r + span_r] {
+                        for occ_cell in &mut occ_row[c..c + span_c] {
+                            *occ_cell = true;
+                        }
+                    }
+                    let child_w = cell_w * span_c as f32 + cg * (span_c - 1) as f32;
+                    let height = self.charts[idx].measure_height(child_w, &self.sketch)?;
+                    placements[idx] = Some(GridItem {
+                        row: r,
+                        col: c,
+                        col_span: span_c,
+                        row_span: span_r,
+                        height,
+                    });
+                    if c + span_c >= cols {
+                        cur_row = r + 1;
+                        cur_col = 0;
+                    } else {
+                        cur_row = r;
+                        cur_col = c + span_c;
+                    }
+                    break;
+                }
+                c += 1;
+            }
+        }
+
+        let num_rows = placements
+            .iter()
+            .flatten()
+            .map(|p| p.row + p.row_span)
+            .max()
+            .unwrap_or(0);
+        let mut row_heights = vec![0.0_f32; num_rows];
+        for p in placements.iter().flatten() {
+            if p.row_span == 1 {
+                row_heights[p.row] = row_heights[p.row].max(p.height);
+            }
+        }
+        for p in placements.iter().flatten() {
+            if p.row_span > 1 {
+                let span_h: f32 = row_heights[p.row..p.row + p.row_span].iter().sum::<f32>()
+                    + rg * (p.row_span - 1) as f32;
+                if p.height > span_h {
+                    row_heights[p.row + p.row_span - 1] += p.height - span_h;
+                }
+            }
+        }
+        let mut row_ys = Vec::with_capacity(num_rows);
+        let mut cur_y = margin_top;
+        for &rh in &row_heights {
+            row_ys.push(cur_y);
+            cur_y += rh + rg;
+        }
+
+        let mut max_right = 0.0_f32;
+        let mut max_bottom = 0.0_f32;
+        for (idx, item) in self.charts.iter().enumerate() {
+            let result = if let Some((px, py)) = item.position() {
+                item.render_at(px, py, None, &self.sketch)?
+            } else if let Some(ref p) = placements[idx] {
+                let cx = margin_left + p.col as f32 * (cell_w + cg);
+                let cy = row_ys[p.row];
+                let cw = cell_w * p.col_span as f32 + cg * (p.col_span - 1) as f32;
+                item.render_at(cx, cy, Some(cw), &self.sketch)?
+            } else {
+                continue;
+            };
+            max_bottom = max_bottom.max(result.bottom);
+            max_right = max_right.max(result.right);
+            arr.push(result.svg);
+        }
+
+        let total_w = self.width.unwrap_or_else(|| {
+            if !grid_indices.is_empty() {
+                margin_left
+                    + cols as f32 * cell_w
+                    + cg * (cols - 1) as f32
+                    + self.margin.right
+                    + reserved.right
+            } else {
+                max_right + self.margin.right + reserved.right
+            }
+        });
+        let total_h = max_bottom + self.margin.bottom + reserved.bottom;
+        Ok((total_w, total_h))
+    }
+
     /// Converts the chart to svg.
     pub fn svg(&self) -> canvas::Result<String> {
         let mut arr = vec![];
-        let mut y = 0.0;
-        let mut x = 0.0;
         let font_family = if self.font_family.is_empty() {
             DEFAULT_FONT_FAMILY
         } else {
@@ -292,138 +739,166 @@ impl MultiChart {
         let reserved = reserved_margin(&self.texts, font_family);
         let margin_top = self.margin.top + reserved.top;
         let margin_left = self.margin.left + reserved.left;
-        // Where the plots of the children are to be when they line up: from
-        // the left edge that is furthest in to the right edge that is.
-        macro_rules! measure {
-            ($chart:expr) => {{
-                let x = $chart.x.max(margin_left);
-                let (_, edges) = with_plot_edges(|| $chart.svg());
-                // A child that wants its plot further in still has it there.
-                edges.map(|(left, right)| {
-                    let left = left.max($chart.grid.left.unwrap_or_default());
-                    let right = right.max($chart.grid.right.unwrap_or_default());
-                    (x + left, x + $chart.width - right)
-                })
-            }};
-        }
-        let frame = if self.align_plots {
-            let mut frame: Option<(f32, f32)> = None;
-            for item in self.charts.iter() {
-                let edges = match item {
-                    ChildChart::Bar(c, None) => measure!(c),
-                    ChildChart::Line(c, None) => measure!(c),
-                    ChildChart::Candlestick(c, None) => measure!(c),
-                    ChildChart::Histogram(c, None) => measure!(c),
-                    ChildChart::Scatter(c, None) => measure!(c),
-                    ChildChart::BoxPlot(c, None) => measure!(c),
-                    ChildChart::Waterfall(c, None) => measure!(c),
-                    _ => None,
-                };
-                if let Some((left, right)) = edges {
-                    frame = Some(frame.map_or((left, right), |(l, r)| (l.max(left), r.min(right))));
-                }
-            }
-            frame
+
+        let (x, y) = if self.columns > 0 {
+            self.layout_grid(&mut arr, margin_left, margin_top, &reserved)?
         } else {
-            None
-        };
-        // Places a child chart on a local clone: an explicit position wins,
-        // otherwise charts stack vertically with `gap` between them.
-        macro_rules! place_child {
-            ($chart:expr, $position:expr) => {{
-                let mut c = $chart.clone();
-                c.y = y;
-                // fixed position, no need for gap
-                if let Some((px, py)) = $position {
-                    c.y = *py;
-                    c.x = *px;
-                } else if y == 0.0 {
-                    c.y = margin_top;
-                } else {
-                    // not the first chart and not set position
-                    y += self.gap;
-                    c.y = y;
-                }
-                if $position.is_none() {
-                    c.x = c.x.max(margin_left);
-                    if let Some((left, right)) = frame {
-                        c.grid.left = Some(left - c.x);
-                        c.grid.right = Some(c.x + c.width - right);
+            let mut y = 0.0;
+            let mut x = 0.0;
+            // Where the plots of the children are to be when they line up: from
+            // the left edge that is furthest in to the right edge that is.
+            macro_rules! measure {
+                ($chart:expr) => {{
+                    let x = $chart.x.max(margin_left);
+                    let (_, edges) = with_plot_edges(|| $chart.svg());
+                    // A child that wants its plot further in still has it there.
+                    edges.map(|(left, right)| {
+                        let left = left.max($chart.grid.left.unwrap_or_default());
+                        let right = right.max($chart.grid.right.unwrap_or_default());
+                        (x + left, x + $chart.width - right)
+                    })
+                }};
+            }
+            let frame = if self.align_plots {
+                let mut frame: Option<(f32, f32)> = None;
+                for item in self.charts.iter() {
+                    let edges = match item {
+                        ChildChart::Bar(c, None) => measure!(c),
+                        ChildChart::Line(c, None) => measure!(c),
+                        ChildChart::Candlestick(c, None) => measure!(c),
+                        ChildChart::Histogram(c, None) => measure!(c),
+                        ChildChart::Scatter(c, None) => measure!(c),
+                        ChildChart::BoxPlot(c, None) => measure!(c),
+                        ChildChart::Waterfall(c, None) => measure!(c),
+                        _ => None,
+                    };
+                    if let Some((left, right)) = edges {
+                        frame =
+                            Some(frame.map_or((left, right), |(l, r)| (l.max(left), r.min(right))));
                     }
                 }
-                c
-            }};
-        }
-        macro_rules! render {
-            ($chart:expr, $position:expr) => {{
-                let c = place_child!($chart, $position);
-                ChildChartResult {
-                    svg: c.svg()?,
-                    right: c.x + c.width,
-                    bottom: c.y + c.height,
-                }
-            }};
-        }
-        for item in self.charts.iter() {
-            let result = match item {
-                ChildChart::Bar(c, position) => render!(c, position),
-                ChildChart::Candlestick(c, position) => render!(c, position),
-                ChildChart::HorizontalBar(c, position) => render!(c, position),
-                ChildChart::Line(c, position) => render!(c, position),
-                ChildChart::Pie(c, position) => render!(c, position),
-                ChildChart::Radar(c, position) => render!(c, position),
-                ChildChart::Scatter(c, position) => render!(c, position),
-                ChildChart::Heatmap(c, position) => render!(c, position),
-                ChildChart::Funnel(c, position) => render!(c, position),
-                ChildChart::Waterfall(c, position) => render!(c, position),
-                ChildChart::Calendar(c, position) => render!(c, position),
-                ChildChart::Gauge(c, position) => render!(c, position),
-                ChildChart::Treemap(c, position) => render!(c, position),
-                ChildChart::BoxPlot(c, position) => render!(c, position),
-                ChildChart::Sunburst(c, position) => render!(c, position),
-                ChildChart::Sankey(c, position) => render!(c, position),
-                ChildChart::Tree(c, position) => render!(c, position),
-                ChildChart::Graph(c, position) => render!(c, position),
-                ChildChart::Parallel(c, position) => render!(c, position),
-                ChildChart::ThemeRiver(c, position) => render!(c, position),
-                ChildChart::Histogram(c, position) => render!(c, position),
-                ChildChart::PolarBar(c, position) => render!(c, position),
-                ChildChart::Chord(c, position) => render!(c, position),
-                ChildChart::Gantt(c, position) => render!(c, position),
-                ChildChart::Map(c, position) => render!(c, position),
-                ChildChart::Lines(c, position) => render!(c, position),
-                ChildChart::Bullet(c, position) => render!(c, position),
-                ChildChart::Table(c, position) => {
-                    let c = place_child!(c, position);
-                    // the height is recomputed by the table itself
-                    let (svg, height) = c.render()?;
-                    ChildChartResult {
-                        svg,
-                        right: c.x + c.width,
-                        bottom: c.y + height,
-                    }
-                }
-                #[cfg(feature = "mermaid")]
-                ChildChart::Mermaid(c, position) => {
-                    let c = place_child!(c, position);
-                    let (svg, width, height) = c.render()?;
-                    ChildChartResult {
-                        svg,
-                        right: c.x + width,
-                        bottom: c.y + height,
-                    }
-                }
+                frame
+            } else {
+                None
             };
-            if result.bottom > y {
-                y = result.bottom;
+            // Places a child chart on a local clone: an explicit position wins,
+            // otherwise charts stack vertically with `gap` between them.
+            macro_rules! place_child {
+                ($chart:expr, $position:expr) => {{
+                    let mut c = $chart.clone();
+                    c.y = y;
+                    // fixed position, no need for gap
+                    if let Some((px, py)) = $position {
+                        c.y = *py;
+                        c.x = *px;
+                    } else if y == 0.0 {
+                        c.y = margin_top;
+                    } else {
+                        // not the first chart and not set position
+                        y += self.gap;
+                        c.y = y;
+                    }
+                    if !c.explicit_sketch
+                        && c.sketch.is_none()
+                        && let Some(ref sk) = self.sketch
+                    {
+                        c.sketch = Some(sk.clone());
+                    }
+                    if $position.is_none() {
+                        c.x = c.x.max(margin_left);
+                        if let Some((left, right)) = frame {
+                            c.grid.left = Some(left - c.x);
+                            c.grid.right = Some(c.x + c.width - right);
+                        }
+                    }
+                    c
+                }};
             }
-            if result.right > x {
-                x = result.right;
+            macro_rules! render {
+                ($chart:expr, $position:expr) => {{
+                    let c = place_child!($chart, $position);
+                    ChildChartResult {
+                        svg: c.svg()?,
+                        right: c.x + c.width,
+                        bottom: c.y + c.height,
+                    }
+                }};
             }
-            arr.push(result.svg);
-        }
-        x += self.margin.right + reserved.right;
-        y += self.margin.bottom + reserved.bottom;
+            for item in self.charts.iter() {
+                let result = match item {
+                    ChildChart::Bar(c, position) => render!(c, position),
+                    ChildChart::Candlestick(c, position) => render!(c, position),
+                    ChildChart::HorizontalBar(c, position) => render!(c, position),
+                    ChildChart::Line(c, position) => render!(c, position),
+                    ChildChart::Pie(c, position) => render!(c, position),
+                    ChildChart::Radar(c, position) => render!(c, position),
+                    ChildChart::Scatter(c, position) => render!(c, position),
+                    ChildChart::Heatmap(c, position) => render!(c, position),
+                    ChildChart::Funnel(c, position) => render!(c, position),
+                    ChildChart::Waterfall(c, position) => render!(c, position),
+                    ChildChart::Calendar(c, position) => render!(c, position),
+                    ChildChart::Gauge(c, position) => render!(c, position),
+                    ChildChart::Treemap(c, position) => render!(c, position),
+                    ChildChart::BoxPlot(c, position) => render!(c, position),
+                    ChildChart::Sunburst(c, position) => render!(c, position),
+                    ChildChart::Sankey(c, position) => render!(c, position),
+                    ChildChart::Tree(c, position) => render!(c, position),
+                    ChildChart::Graph(c, position) => render!(c, position),
+                    ChildChart::Parallel(c, position) => render!(c, position),
+                    ChildChart::ThemeRiver(c, position) => render!(c, position),
+                    ChildChart::Histogram(c, position) => render!(c, position),
+                    ChildChart::PolarBar(c, position) => render!(c, position),
+                    ChildChart::Chord(c, position) => render!(c, position),
+                    ChildChart::Gantt(c, position) => render!(c, position),
+                    ChildChart::Map(c, position) => render!(c, position),
+                    ChildChart::Lines(c, position) => render!(c, position),
+                    ChildChart::Bullet(c, position) => render!(c, position),
+                    ChildChart::Stat(c, position) => render!(c, position),
+                    ChildChart::Timeline(c, position) => render!(c, position),
+                    ChildChart::WordCloud(c, position) => render!(c, position),
+                    ChildChart::Table(c, position) => {
+                        let c = place_child!(c, position);
+                        // the height is recomputed by the table itself
+                        let (svg, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + c.width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "mermaid")]
+                    ChildChart::Mermaid(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "dot")]
+                    ChildChart::Dot(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                };
+                if result.bottom > y {
+                    y = result.bottom;
+                }
+                if result.right > x {
+                    x = result.right;
+                }
+                arr.push(result.svg);
+            }
+            x += self.margin.right + reserved.right;
+            y += self.margin.bottom + reserved.bottom;
+            (x, y)
+        };
 
         if let Some(background_color) = self.background_color {
             arr.insert(

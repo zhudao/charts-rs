@@ -1185,7 +1185,7 @@ pub(crate) fn draw_note_box(
         label,
         font_family,
         font_size,
-        palette.text_color,
+        palette.note_text_color,
         "middle",
         false,
     );
@@ -1283,6 +1283,12 @@ mod tests {
         assert!(cross.abs() < 1e-2, "cross={cross}, end={p_end:?}");
         // Source end also clipped onto start node.
         assert!(p_start.x < start.x && p_start.y < start.y);
+    }
+
+    #[test]
+    fn cylinder_horizontal_ports_spread_while_vertical_converges() {
+        assert!(NodeShape::Cylinder.spreads_ports_in(true));
+        assert!(!NodeShape::Cylinder.spreads_ports_in(false));
     }
 
     #[test]

@@ -20,7 +20,8 @@ use std::collections::HashSet;
 #[test]
 fn list_chart_types_is_complete_sorted_and_unique() {
     let types = list_chart_types();
-    let expected_len = if cfg!(feature = "mermaid") { 30 } else { 29 };
+    let expected_len =
+        32 + usize::from(cfg!(feature = "mermaid")) + usize::from(cfg!(feature = "dot"));
     assert_eq!(types.len(), expected_len, "chart types: {types:?}");
 
     let unique: HashSet<&str> = types.iter().copied().collect();
@@ -33,6 +34,7 @@ fn list_chart_types_is_complete_sorted_and_unique() {
     assert!(types.contains(&"bar"));
     assert!(types.contains(&"multi"));
     assert_eq!(types.contains(&"mermaid"), cfg!(feature = "mermaid"));
+    assert_eq!(types.contains(&"dot"), cfg!(feature = "dot"));
 }
 
 #[test]
@@ -127,6 +129,13 @@ fn chart_json_schema_is_valid_draft_2020_12_for_every_chart_type() {
         assert_eq!(mermaid["required"], serde_json::json!(["source"]));
         assert_eq!(mermaid["properties"]["allow_links"]["type"], "boolean");
     }
+
+    #[cfg(feature = "dot")]
+    {
+        let dot = chart_json_schema("dot").unwrap();
+        assert_eq!(dot["required"], serde_json::json!(["source"]));
+        assert_eq!(dot["properties"]["allow_links"]["type"], "boolean");
+    }
 }
 
 #[test]
@@ -155,6 +164,8 @@ fn render_chart_from_json_works_for_every_chart_type() {
             "bar" => Some("asset/bar_chart/stack_percent.json"),
             "bullet" => Some("asset/bullet_chart/basic.json"),
             "chord" => Some("asset/chord_chart/basic.json"),
+            #[cfg(feature = "dot")]
+            "dot" => Some("asset/dot_chart/digraph_architecture.json"),
             "gantt" => Some("asset/gantt_chart/basic.json"),
             "gauge" => Some("asset/gauge_chart/segments.json"),
             "graph" => Some("asset/graph_chart/integration.json"),
@@ -171,8 +182,11 @@ fn render_chart_from_json_works_for_every_chart_type() {
             "polar_bar" => Some("asset/polar_bar_chart/basic.json"),
             "sankey" => Some("asset/sankey_chart/integration.json"),
             "scatter" => Some("asset/scatter_chart/bubble.json"),
+            "stat" => Some("asset/stat_chart/basic.json"),
             "table" => Some("asset/table_chart/sparkline.json"),
             "theme_river" => Some("asset/theme_river_chart/integration.json"),
+            "timeline" => Some("asset/timeline_chart/basic.json"),
+            "word_cloud" => Some("asset/word_cloud_chart/basic.json"),
             "tree" => Some("asset/tree_chart/integration.json"),
             _ => None,
         };
@@ -216,17 +230,17 @@ fn mermaid_capabilities_matches_renderer_and_serializes_to_json() {
 
     let caps = mermaid_capabilities();
     let json = serde_json::to_value(&caps).expect("MermaidCapabilities must serialize to JSON");
-    assert_eq!(caps.supported_diagrams.len(), 13);
-    assert_eq!(caps.diagram_aliases.len(), 7);
+    assert_eq!(caps.supported_diagrams.len(), 19);
+    assert_eq!(caps.diagram_aliases.len(), 10);
     assert!(
         json["supported_diagrams"]
             .as_array()
-            .is_some_and(|a| a.len() == 13)
+            .is_some_and(|a| a.len() == 19)
     );
     assert!(
         json["diagram_aliases"]
             .as_array()
-            .is_some_and(|a| a.len() == 7)
+            .is_some_and(|a| a.len() == 10)
     );
     assert!(
         json["unsupported_diagrams"]
@@ -282,6 +296,21 @@ fn mermaid_capabilities_matches_renderer_and_serializes_to_json() {
                 format!("{kw}\n  axis a, b, c\n  curve s{{1, 2, 3}}")
             }
             "treemap-beta" | "treemap" => format!("{kw}\n\"Root\"\n  \"A\": 10"),
+            "timeline" => "timeline\n  2024 : Launch".to_string(),
+            "packet-beta" | "packet" => {
+                format!("{kw}\n  0-15: \"Source Port\"\n  16-31: \"Destination Port\"")
+            }
+            "kanban" => "kanban\n  Todo\n    [Write docs]".to_string(),
+            "gitGraph" => {
+                "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev"
+                    .to_string()
+            }
+            "block-beta" | "block" => {
+                format!("{kw}\n  columns 2\n  A[\"App\"] B[\"DB\"]\n  A --> B")
+            }
+            "architecture-beta" | "architecture" => {
+                format!("{kw}\n  service a(server)[API]\n  service b(database)[DB]\n  a:R --> L:b")
+            }
             other => panic!("missing sample for supported Mermaid keyword `{other}`"),
         };
         mermaid_validate(&src)
@@ -481,6 +510,10 @@ fn all_asset_json_fixtures_render_under_validation() {
         if chart_type == "mermaid" {
             continue;
         }
+        #[cfg(not(feature = "dot"))]
+        if chart_type == "dot" {
+            continue;
+        }
         for file_entry in std::fs::read_dir(&dir).unwrap() {
             let path = file_entry.unwrap().path();
             let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
@@ -548,6 +581,15 @@ fn validate_chart_json_collects_all_issues_and_error_codes() {
         }
         .code(),
         "mermaid"
+    );
+    #[cfg(feature = "dot")]
+    assert_eq!(
+        Error::Dot {
+            line: Some(1),
+            message: "bad".into()
+        }
+        .code(),
+        "dot"
     );
 
     // Every valid chart_example passes validation cleanly.
@@ -624,13 +666,34 @@ fn validate_chart_json_checks_mermaid_required_and_syntax() {
 
     let syntax = validate_chart_json(
         "mermaid",
-        &serde_json::json!({"source": "gitGraph\n  commit"}),
+        &serde_json::json!({"source": "journey\n  title Trip"}),
     )
     .unwrap();
     assert_eq!(syntax.len(), 1);
     assert_eq!(syntax[0].code, "mermaid_syntax");
     assert_eq!(syntax[0].path, "source");
     assert!(syntax[0].line.is_some());
+}
+
+#[cfg(feature = "dot")]
+#[test]
+fn validate_chart_json_checks_dot_required_and_syntax() {
+    use charts_rs::validate_chart_json;
+
+    let missing = validate_chart_json("dot", &serde_json::json!({})).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].code, "missing_required");
+    assert_eq!(missing[0].path, "source");
+
+    let syntax = validate_chart_json(
+        "dot",
+        &serde_json::json!({"source": "digraph {\n  A -- B\n}"}),
+    )
+    .unwrap();
+    assert_eq!(syntax.len(), 1);
+    assert_eq!(syntax[0].code, "dot_syntax");
+    assert_eq!(syntax[0].path, "source");
+    assert_eq!(syntax[0].line, Some(2));
 }
 
 #[test]
@@ -747,6 +810,27 @@ fn render_limits_enforce_json_canvas_points_and_mermaid_bounds() {
         assert_eq!(mm_issues[0].code, "limit_exceeded");
         assert_eq!(mm_issues[0].path, "child_charts[0].source");
     }
+
+    // 5. max_dot_source
+    #[cfg(feature = "dot")]
+    {
+        let mut dot_limits = RenderLimits::default();
+        dot_limits.max_dot_source = 16;
+        let doc = serde_json::json!({"source": "digraph G {\n  A -> B -> C\n}"});
+        let d_issues = validate_chart_json_with_limits("dot", &doc, &dot_limits).unwrap();
+        assert_eq!(d_issues.len(), 1);
+        assert_eq!(d_issues[0].code, "limit_exceeded");
+        assert_eq!(d_issues[0].path, "source");
+        assert!(render_chart_from_value_with_limits("dot", &doc, &dot_limits).is_err());
+
+        let multi_doc = serde_json::json!({
+            "child_charts": [{"type": "dot", "source": "digraph G {\n  A -> B -> C\n}"}]
+        });
+        let md_issues = validate_chart_json_with_limits("multi", &multi_doc, &dot_limits).unwrap();
+        assert_eq!(md_issues.len(), 1);
+        assert_eq!(md_issues[0].code, "limit_exceeded");
+        assert_eq!(md_issues[0].path, "child_charts[0].source");
+    }
 }
 
 #[test]
@@ -838,6 +922,10 @@ fn llms_txt_minimal_examples_validate_and_render() {
             if chart_type == "mermaid" {
                 continue;
             }
+            #[cfg(not(feature = "dot"))]
+            if chart_type == "dot" {
+                continue;
+            }
             let issues = validate_chart_json(chart_type, &value).unwrap();
             assert!(issues.is_empty(), "{chart_type}: {issues:?}");
             let svg = render_chart_from_value(chart_type, &value)
@@ -846,7 +934,7 @@ fn llms_txt_minimal_examples_validate_and_render() {
         }
     }
 
-    assert_eq!(parsed.len(), 30, "expected 30 minimal examples in llms.txt");
+    assert_eq!(parsed.len(), 34, "expected 34 minimal examples in llms.txt");
     for &t in list_chart_types() {
         assert!(parsed.contains(&t), "missing minimal example for `{t}`");
     }

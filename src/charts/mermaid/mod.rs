@@ -13,12 +13,16 @@
 //! Pure-Rust Mermaid diagram parser and SVG renderer.
 
 mod adapters;
+mod architecture;
+mod block;
 mod class;
 mod draw;
 mod er;
 mod flowchart;
-mod layout;
+mod git_graph;
+mod kanban;
 mod mindmap;
+mod packet;
 mod preprocess;
 mod quadrant;
 mod sequence;
@@ -26,19 +30,24 @@ mod state;
 mod style;
 mod text;
 
+pub(crate) use super::layout;
+
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use super::base::{ChartBase, check_theme_name, overlay_texts};
-use super::canvas::Canvas;
-use super::common::{Align, TextConfig, TitleConfig};
-use super::component::Text;
-use super::error::{Error, Result};
-use super::font::{DEFAULT_FONT_FAMILY, measure_text_width_family, text_ellipsis};
-use super::params::{
-    get_align_from_value, get_bool_from_value, get_color_from_value, get_f32_from_value,
-    get_margin_from_value, get_string_from_value, get_texts_from_value,
+pub(crate) use super::base::is_safe_link_url;
+use super::base::{
+    ChartBase, apply_title_json, check_theme_name, compute_diagram_header_height,
+    create_scaled_diagram_canvas, draw_diagram_header,
 };
-use super::theme::{Theme, get_default_theme_name, get_theme};
+use super::canvas::Canvas;
+use super::error::{Error, Result};
+use super::font::DEFAULT_FONT_FAMILY;
+use super::params::{
+    get_bool_from_value, get_color_from_value, get_f32_from_value, get_margin_from_value,
+    get_sketch_from_value, get_string_from_value, get_texts_from_value,
+};
+use super::theme::{THEME_DARK, THEME_LIGHT, Theme, get_default_theme_name, get_theme};
 use preprocess::{DiagramKind, preprocess};
 
 /// A Mermaid diagram rendered into pure SVG (and optionally raster images).
@@ -46,12 +55,16 @@ use preprocess::{DiagramKind, preprocess};
 /// Supports `flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` /
 /// `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`, `erDiagram`,
 /// `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`,
-/// `radar-beta` / `radar`, and `treemap-beta` / `treemap`, inheriting styling
-/// from the active `charts-rs` [`Theme`](crate::Theme).
+/// `radar-beta` / `radar`, `treemap-beta` / `treemap`, `timeline`,
+/// `packet-beta` / `packet`, `kanban`, `gitGraph`, `block-beta` / `block`,
+/// and `architecture-beta` / `architecture`, inheriting styling from the active
+/// `charts-rs` [`Theme`](crate::Theme).
 ///
 /// By default (`width == 0.0` and `height == 0.0`), graph/diagram engines
 /// (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`,
-/// `erDiagram`, `mindmap`) size their SVG canvas automatically to fit the
+/// `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`,
+/// `architecture-beta`)
+/// size their SVG canvas automatically to fit the
 /// laid-out diagram; setting `width` and/or `height` scales the diagram
 /// proportionally via `viewBox`.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,9 +78,15 @@ pub struct MermaidChart {
     /// SVG `<a href="...">` elements. Set to `false` to disable all emitted
     /// hyperlinks when rendering untrusted input.
     pub allow_links: bool,
+    /// Custom Mermaid `themeVariables` color and palette overrides (applied on top
+    /// of frontmatter / `%%{init}%%` `themeVariables`).
+    pub theme_variables: HashMap<String, String>,
     theme_name: Option<String>,
     explicit_background: bool,
     explicit_font_family: bool,
+    explicit_sketch: bool,
+    effective_theme_variables: BTreeMap<String, String>,
+    effective_theme_is_base: bool,
 }
 
 impl Default for MermaidChart {
@@ -77,8 +96,12 @@ impl Default for MermaidChart {
             source: String::new(),
             allow_links: true,
             theme_name: None,
+            theme_variables: HashMap::new(),
             explicit_background: false,
             explicit_font_family: false,
+            explicit_sketch: false,
+            effective_theme_variables: BTreeMap::new(),
+            effective_theme_is_base: false,
         }
     }
 }
@@ -109,8 +132,12 @@ impl MermaidChart {
             source: source.into(),
             allow_links: true,
             theme_name: (!theme.is_empty()).then(|| theme.to_string()),
+            theme_variables: HashMap::new(),
             explicit_background: false,
             explicit_font_family: false,
+            explicit_sketch: false,
+            effective_theme_variables: BTreeMap::new(),
+            effective_theme_is_base: false,
         };
         let mut y_axis_configs = vec![];
         chart.base.fill_theme(get_theme(theme), &mut y_axis_configs);
@@ -159,6 +186,25 @@ impl MermaidChart {
         if let Some(allow_links) = get_bool_from_value(&value, "allow_links") {
             chart.allow_links = allow_links;
         }
+        if let Some(sketch) = get_sketch_from_value(&value, "sketch") {
+            chart.base.sketch = sketch;
+            chart.explicit_sketch = true;
+        }
+        if let Some(tv) = value.get("theme_variables").and_then(|v| v.as_object()) {
+            for (k, v) in tv {
+                let val = match v {
+                    serde_json::Value::String(s) => s.trim().to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    serde_json::Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => {
+                        n.to_string()
+                    }
+                    _ => continue,
+                };
+                if !val.is_empty() {
+                    chart.theme_variables.insert(k.clone(), val);
+                }
+            }
+        }
 
         apply_title_json(&value, "title", &mut chart.title);
         apply_title_json(&value, "sub_title", &mut chart.sub_title);
@@ -176,6 +222,10 @@ impl MermaidChart {
         Ok(svg)
     }
 
+    fn has_custom_sketch(&self) -> bool {
+        self.explicit_sketch || self.base.explicit_sketch || self.base.sketch.is_some()
+    }
+
     /// Renders the diagram and returns `(svg, actual_width, actual_height)`.
     pub(crate) fn render(&self) -> Result<(String, f32, f32)> {
         if self.source.trim().is_empty() {
@@ -185,21 +235,78 @@ impl MermaidChart {
             });
         }
         let prep = preprocess(&self.source)?;
-        let effective_theme = match &self.theme_name {
+        let mut merged_vars = prep.init_config.theme_variables.clone();
+        for (k, v) in &self.theme_variables {
+            merged_vars.insert(k.clone(), v.clone());
+        }
+
+        let mut effective_theme = match &self.theme_name {
             Some(name) if !name.is_empty() => name.clone(),
             _ => prep
                 .init_theme
                 .clone()
                 .unwrap_or_else(get_default_theme_name),
         };
+        if (self.theme_name.as_deref().unwrap_or("").is_empty() || prep.init_config.theme_is_base)
+            && let Some(dm) = style::lookup_theme_var(&merged_vars, "darkMode")
+        {
+            if dm.trim().eq_ignore_ascii_case("true") {
+                effective_theme = THEME_DARK.to_string();
+            } else if dm.trim().eq_ignore_ascii_case("false") {
+                effective_theme = THEME_LIGHT.to_string();
+            }
+        }
         check_theme_name(&effective_theme)?;
 
         let mut effective_chart = self.clone();
-        if !self.has_custom_font_family()
-            && let Some(ref ff) = prep.init_config.font_family
-        {
-            effective_chart.base.font_family = ff.clone();
+        if !self.has_custom_font_family() {
+            if let Some(ff) =
+                style::lookup_theme_var(&merged_vars, "fontFamily").filter(|s| !s.trim().is_empty())
+            {
+                effective_chart.base.font_family = ff.trim().to_string();
+            } else if let Some(ref ff) = prep.init_config.font_family {
+                effective_chart.base.font_family = ff.clone();
+            }
         }
+        let orig_theme = self
+            .theme_name
+            .as_deref()
+            .map(get_theme)
+            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        if !merged_vars.is_empty() {
+            if effective_chart.base.title.font.color == orig_theme.title.font.color {
+                effective_chart.base.title.font.color = super::color::Color::default();
+            }
+            if effective_chart.base.sub_title.font.color == orig_theme.sub_title.font.color {
+                effective_chart.base.sub_title.font.color = super::color::Color::default();
+            }
+        }
+        if !self.has_custom_sketch()
+            && let Some(ref look) = prep.init_config.look
+            && look.eq_ignore_ascii_case("handdrawn")
+        {
+            effective_chart.base.sketch = Some(super::common::SketchConfig {
+                seed: prep.init_config.hand_drawn_seed.unwrap_or(42),
+                ..Default::default()
+            });
+        } else if let Some(ref mut sk) = effective_chart.base.sketch
+            && !self.explicit_sketch
+            && let Some(seed) = prep.init_config.hand_drawn_seed
+        {
+            sk.seed = seed;
+        }
+        effective_chart.effective_theme_variables = merged_vars;
+        effective_chart.effective_theme_is_base = prep.init_config.theme_is_base;
+
+        let mut effective_init = prep.init_config.clone();
+        if let Some(fs_str) =
+            style::lookup_theme_var(&effective_chart.effective_theme_variables, "fontSize")
+            && let Ok(fs) = fs_str.trim().trim_end_matches("px").parse::<f32>()
+            && fs.is_finite()
+        {
+            effective_init.font_size = Some(fs.clamp(6.0, 72.0));
+        }
+
         let chart_ref = &effective_chart;
 
         let (svg, w, h) = match prep.kind {
@@ -208,14 +315,14 @@ impl MermaidChart {
                 &effective_theme,
                 prep.title.as_deref(),
                 dir,
-                &prep.init_config,
+                &effective_init,
                 &prep.lines,
             ),
             DiagramKind::Sequence => sequence::render(
                 chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
-                &prep.init_config,
+                &effective_init,
                 &prep.lines,
             ),
             DiagramKind::State => state::render(
@@ -283,12 +390,50 @@ impl MermaidChart {
                 prep.title.as_deref(),
                 &prep.lines,
             ),
+            DiagramKind::Timeline => adapters::timeline::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::Packet => packet::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::Kanban => kanban::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::GitGraph => git_graph::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::Block => block::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &effective_init,
+                &prep.lines,
+            ),
+            DiagramKind::Architecture => architecture::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &effective_init,
+                &prep.lines,
+            ),
             DiagramKind::XyChart { horizontal } => adapters::xychart::render(
                 chart_ref,
                 &effective_theme,
                 prep.title.as_deref(),
                 horizontal,
-                prep.init_config.xychart_show_legend,
+                effective_init.xychart_show_legend,
                 &prep.lines,
             ),
         }?;
@@ -332,6 +477,92 @@ impl MermaidChart {
             DEFAULT_FONT_FAMILY.to_string()
         }
     }
+
+    pub(crate) fn theme_var(&self, key: &str) -> Option<&str> {
+        style::lookup_theme_var(&self.effective_theme_variables, key)
+    }
+
+    pub(crate) fn theme_var_color(&self, key: &str) -> Option<super::color::Color> {
+        style::lookup_theme_color(&self.effective_theme_variables, key)
+    }
+
+    pub(crate) fn resolve_theme_and_palette(
+        &self,
+        theme_name: &str,
+    ) -> (Arc<Theme>, style::MermaidPalette) {
+        let base_theme = get_theme(theme_name);
+        let bg_override = self
+            .has_custom_background()
+            .then_some(self.base.background_color);
+        if self.effective_theme_variables.is_empty() {
+            return (
+                base_theme.clone(),
+                style::MermaidPalette::from_theme(&base_theme, bg_override),
+            );
+        }
+
+        let mut resolved = (*base_theme).clone();
+        if let Some(dm) = self.theme_var("darkMode") {
+            let trimmed = dm.trim();
+            if trimmed.eq_ignore_ascii_case("true") {
+                resolved.is_light = false;
+            } else if trimmed.eq_ignore_ascii_case("false") {
+                resolved.is_light = true;
+            }
+        }
+        if !self.has_custom_background()
+            && let Some(bg) = self.theme_var_color("background")
+        {
+            resolved.background_color = bg;
+        }
+        if let Some(tc) = self
+            .theme_var_color("textColor")
+            .or_else(|| self.theme_var_color("signalTextColor"))
+        {
+            resolved.title.font.color = tc;
+            resolved.sub_title.font.color = tc;
+            resolved.legend.font.color = tc;
+            resolved.x_axis.font.color = tc;
+            resolved.y_axis.font.color = tc;
+            resolved.series.label.font.color = tc;
+        }
+        if let Some(title_c) = self.theme_var_color("titleColor") {
+            resolved.title.font.color = title_c;
+        }
+        if let Some(lc) = self
+            .theme_var_color("lineColor")
+            .or_else(|| self.theme_var_color("signalColor"))
+        {
+            resolved.x_axis.stroke_color = lc;
+            resolved.grid.stroke_color = lc.with_alpha(96);
+        }
+
+        let mut custom_colors: Vec<_> = (0..12)
+            .filter_map(|i| self.theme_var_color(&format!("cScale{i}")))
+            .collect();
+        if custom_colors.is_empty() {
+            custom_colors = ["primaryColor", "secondaryColor", "tertiaryColor"]
+                .into_iter()
+                .filter_map(|k| self.theme_var_color(k))
+                .collect();
+        }
+        if !custom_colors.is_empty() {
+            for c in &base_theme.series.colors {
+                if !custom_colors.contains(c) {
+                    custom_colors.push(*c);
+                }
+            }
+            resolved.series.colors = custom_colors;
+        }
+
+        let mut palette = style::MermaidPalette::from_theme(&resolved, bg_override);
+        palette.apply_theme_variables(
+            &self.effective_theme_variables,
+            self.effective_theme_is_base,
+            self.has_custom_background(),
+        );
+        (Arc::new(resolved), palette)
+    }
 }
 
 /// Parsed `click` hyperlink attached to a diagram node.
@@ -340,27 +571,6 @@ pub(crate) struct ClickLink {
     pub(crate) href: String,
     pub(crate) tooltip: Option<String>,
     pub(crate) target: Option<String>,
-}
-
-/// Returns `true` if `url` uses an allowed protocol (`http://`, `https://`,
-/// `mailto:`) or is a relative URL without an explicit scheme. Rejects
-/// `javascript:`, `data:`, `vbscript:`, control characters, etc.
-pub(crate) fn is_safe_link_url(url: &str) -> bool {
-    let s = url.trim();
-    if s.is_empty() || s.chars().any(char::is_control) {
-        return false;
-    }
-    let lower = s.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        return true;
-    }
-    if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with('#') {
-        return true;
-    }
-    // Any `:` before the first `/`, `?`, or `#` denotes a URL scheme.
-    let prefix = s.split(['/', '?', '#']).next().unwrap_or(s);
-    !prefix.contains(':')
 }
 
 /// Tokenizes a `click` directive argument list into `(is_quoted, value)` tokens.
@@ -534,7 +744,7 @@ fn inject_svg_accessibility(
 /// Validates a Mermaid diagram source string without returning the SVG output.
 ///
 /// Runs preprocessing, syntax parsing, and semantic checks (such as cycle
-/// detection in Sankey diagrams or all-zero Pie charts) for all 13 supported
+/// detection in Sankey diagrams or all-zero Pie charts) for all 19 supported
 /// diagram types, returning a line-numbered [`Error::Mermaid`] on failure.
 #[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
 pub fn mermaid_validate(source: &str) -> Result<()> {
@@ -563,7 +773,7 @@ pub fn mermaid_to_svg_with_theme(source: &str, theme: &str) -> Result<String> {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct MermaidCapabilities {
-    /// Canonical diagram header keywords for the 13 implemented Mermaid
+    /// Canonical diagram header keywords for the 19 implemented Mermaid
     /// diagram types.
     pub supported_diagrams: &'static [&'static str],
     /// Supported alias -> canonical diagram header keyword pairs.
@@ -601,6 +811,12 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
             "xychart-beta",
             "radar-beta",
             "treemap-beta",
+            "timeline",
+            "packet-beta",
+            "kanban",
+            "gitGraph",
+            "block-beta",
+            "architecture-beta",
         ],
         diagram_aliases: &[
             ("graph", "flowchart"),
@@ -610,20 +826,17 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
             ("xychart", "xychart-beta"),
             ("radar", "radar-beta"),
             ("treemap", "treemap-beta"),
+            ("packet", "packet-beta"),
+            ("block", "block-beta"),
+            ("architecture", "architecture-beta"),
         ],
         unsupported_diagrams: &[
-            "gitGraph",
-            "timeline",
             "journey",
             "C4Context",
             "C4Container",
             "C4Component",
             "C4Dynamic",
             "C4Deployment",
-            "architecture-beta",
-            "kanban",
-            "packet-beta",
-            "block-beta",
             "requirementDiagram",
             "zenuml",
         ],
@@ -684,6 +897,7 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
         ],
         init_config_keys: &[
             "theme",
+            "themeVariables",
             "fontFamily",
             "fontSize",
             "flowchart.curve",
@@ -692,9 +906,12 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
             "sequence.mirrorActors",
             "sequence.showSequenceNumbers",
             "xyChart.showLegend",
+            "look",
+            "handDrawnSeed",
         ],
         features: &[
             "YAML frontmatter and %%{init}%% configuration passthrough",
+            "themeVariables color & palette customization (with base theme auto-derivation)",
             "accTitle and accDescr SVG accessibility metadata (<title>/<desc> + ARIA)",
             "click hyperlinks with protocol allowlist (http, https, mailto, relative; toggleable via allow_links)",
             "v11 @{ shape, label } node syntax in flowcharts",
@@ -702,106 +919,21 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
             "flowchart nested subgraphs with per-subgraph direction, classDef/class/style, and orthogonal (default)/basis/linear/step edge routing",
             "sequence participant lifecycle (create/destroy), boxes, autonumber, and mirrorActors",
             "gantt excludes/includes workdays and vert milestone markers",
+            "hand-drawn sketch look mode (look: handDrawn / handDrawnSeed)",
             "pure-Rust zero-dependency SVG rendering inheriting charts-rs themes",
         ],
         limitations: &[
             "subgraph-level direction inside flowcharts is ignored when an edge directly connects an inner node to the outside (matching Mermaid)",
-            "themeVariables color overrides are not yet supported (only fontFamily and fontSize)",
             "no HTML <foreignObject> rendering; HTML tags are converted/stripped to pure SVG text",
             "Font Awesome icons (fa:fa-*) are stripped",
             "JavaScript click callbacks are ignored; only allowlisted URL links are emitted",
-            "hand-drawn / rough look mode is not supported",
+            "per-shape sketch fill patterns (hachure/cross-hatch) are not yet supported",
+            "timeline: the TD direction is accepted but rendered horizontally",
+            "packet: bitsPerRow / bitWidth / rowHeight config is not supported (fixed 32 bits per row)",
+            "kanban: ticketBaseUrl config and card links are not supported",
+            "gitGraph: only left-to-right layout (TB/BT are accepted but rendered left-to-right); mainBranchName, showBranches, showCommitLabel, rotateCommitLabel and parallelCommits config are not supported; auto-generated commit ids are not labeled",
         ],
     }
-}
-
-fn apply_title_json(value: &serde_json::Value, prefix: &str, target: &mut TitleConfig) {
-    if let Some(t) = get_string_from_value(value, &format!("{prefix}_text")) {
-        target.text = t;
-    }
-    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_font_size")) {
-        target.font.size = v;
-    }
-    if let Some(v) = get_color_from_value(value, &format!("{prefix}_font_color")) {
-        target.font.color = v;
-    }
-    if let Some(v) = get_string_from_value(value, &format!("{prefix}_font_weight")) {
-        target.font.weight = Some(v);
-    }
-    if let Some(v) = get_margin_from_value(value, &format!("{prefix}_margin")) {
-        target.margin = Some(v);
-    }
-    if let Some(v) = get_align_from_value(value, &format!("{prefix}_align")) {
-        target.align = v;
-    }
-    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_height")) {
-        target.height = v;
-    }
-}
-
-fn title_row_height(cfg: &TitleConfig, theme_cfg: &TitleConfig, min_height: f32) -> f32 {
-    if cfg.height > 0.0 {
-        cfg.height
-    } else {
-        theme_cfg.height.max(min_height)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_title_row(
-    canvas: &mut Canvas,
-    text: &str,
-    cfg: &TitleConfig,
-    theme_cfg: &TitleConfig,
-    min_height: f32,
-    font_family: &str,
-    margin_left: f32,
-    inner_w: f32,
-    cursor_y: f32,
-) -> f32 {
-    let m = cfg.margin.unwrap_or_default();
-    let size = if cfg.font.size > 0.0 {
-        cfg.font.size
-    } else {
-        theme_cfg.font.size
-    };
-    let color = if !cfg.font.color.is_zero() {
-        cfg.font.color
-    } else {
-        theme_cfg.font.color
-    };
-    let weight = cfg
-        .font
-        .weight
-        .clone()
-        .or_else(|| theme_cfg.font.weight.clone());
-    let row_h = title_row_height(cfg, theme_cfg, min_height);
-    let clipped = text_ellipsis(
-        font_family,
-        size,
-        text,
-        (inner_w - m.left - m.right).max(20.0),
-    );
-    let text_w = measure_text_width_family(font_family, size, &clipped)
-        .map(|b| b.width())
-        .unwrap_or_default();
-    let align_x = match cfg.align {
-        Align::Center => (inner_w - text_w) * 0.5,
-        Align::Right => (inner_w - text_w).max(0.0),
-        Align::Left => 0.0,
-    };
-    canvas.text_unmeasured(Text {
-        text: clipped,
-        font_family: Some(font_family.to_string()),
-        font_size: Some(size),
-        font_color: Some(color),
-        font_weight: weight,
-        x: Some(margin_left + m.left + align_x),
-        y: Some(cursor_y + m.top + row_h * 0.5),
-        dominant_baseline: Some("central".to_string()),
-        ..Default::default()
-    });
-    cursor_y + m.top + row_h + m.bottom
 }
 
 pub(crate) fn compute_header_height(
@@ -809,18 +941,7 @@ pub(crate) fn compute_header_height(
     title_text: Option<&str>,
     theme: &Arc<Theme>,
 ) -> f32 {
-    let mut h = 0.0_f32;
-    if let Some(t) = title_text
-        && !t.is_empty()
-    {
-        let m = chart.base.title.margin.unwrap_or_default();
-        h += m.top + title_row_height(&chart.base.title, &theme.title, 30.0) + m.bottom;
-    }
-    if !chart.base.sub_title.text.is_empty() {
-        let m = chart.base.sub_title.margin.unwrap_or_default();
-        h += m.top + title_row_height(&chart.base.sub_title, &theme.sub_title, 20.0) + m.bottom;
-    }
-    h
+    compute_diagram_header_height(&chart.base, title_text, theme)
 }
 
 pub(crate) fn draw_header(
@@ -831,38 +952,14 @@ pub(crate) fn draw_header(
     content_w: f32,
 ) {
     let font_family = chart.resolved_font_family(theme);
-    let inner_w = (content_w - chart.base.margin.left - chart.base.margin.right).max(40.0);
-    let mut cursor_y = chart.base.margin.top;
-
-    if let Some(t) = title_text
-        && !t.is_empty()
-    {
-        cursor_y = draw_title_row(
-            canvas,
-            t,
-            &chart.base.title,
-            &theme.title,
-            30.0,
-            &font_family,
-            chart.base.margin.left,
-            inner_w,
-            cursor_y,
-        );
-    }
-
-    if !chart.base.sub_title.text.is_empty() {
-        draw_title_row(
-            canvas,
-            &chart.base.sub_title.text,
-            &chart.base.sub_title,
-            &theme.sub_title,
-            20.0,
-            &font_family,
-            chart.base.margin.left,
-            inner_w,
-            cursor_y,
-        );
-    }
+    draw_diagram_header(
+        canvas,
+        &chart.base,
+        &font_family,
+        title_text,
+        theme,
+        content_w,
+    );
 }
 
 pub(crate) fn create_scaled_canvas(
@@ -870,28 +967,5 @@ pub(crate) fn create_scaled_canvas(
     content_w: f32,
     content_h: f32,
 ) -> (Canvas, f32, f32) {
-    let cw = content_w.max(1.0);
-    let ch = content_h.max(1.0);
-    let req_w = chart.base.width;
-    let req_h = chart.base.height;
-
-    let (out_w, out_h, view_box) = match (req_w > 0.0, req_h > 0.0) {
-        (false, false) => (cw, ch, None),
-        (true, false) => (req_w, (ch * (req_w / cw)).max(1.0), Some((cw, ch))),
-        (false, true) => ((cw * (req_h / ch)).max(1.0), req_h, Some((cw, ch))),
-        (true, true) => (req_w, req_h, Some((cw, ch))),
-    };
-
-    let mut canvas = Canvas::new_width_xy(out_w, out_h, chart.base.x, chart.base.y);
-    canvas.compact = chart.base.compact;
-    canvas.view_box = view_box;
-    let texts: &[TextConfig] = &chart.base.texts;
-    if !texts.is_empty() {
-        canvas.set_texts(overlay_texts(
-            texts,
-            &chart.base.font_family,
-            chart.base.sub_title.font.color,
-        ));
-    }
-    (canvas, out_w, out_h)
+    create_scaled_diagram_canvas(&chart.base, content_w, content_h)
 }

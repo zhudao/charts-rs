@@ -14,7 +14,7 @@ Every chart can be created from a JSON document with its `from_json`, e.g. `BarC
 
 - [Value types](#value-types)
 - [Common options](#common-options)
-- Charts: [Bar](#bar), [Horizontal bar](#horizontal-bar), [Line](#line), [Pie](#pie), [Radar](#radar), [Scatter](#scatter), [Candlestick](#candlestick), [Table](#table), [Heatmap](#heatmap), [Funnel](#funnel), [Waterfall](#waterfall), [Calendar](#calendar), [Gauge](#gauge), [Bullet](#bullet), [Treemap](#treemap), [Box plot](#box-plot), [Sunburst](#sunburst), [Sankey](#sankey), [Tree](#tree), [Graph](#graph), [Parallel](#parallel), [Theme river](#theme-river), [Histogram](#histogram), [Polar bar](#polar-bar), [Chord](#chord), [Gantt](#gantt), [Lines](#lines), [Map](#map), [Mermaid](#mermaid), [Multi chart](#multi-chart)
+- Charts: [Bar](#bar), [Horizontal bar](#horizontal-bar), [Line](#line), [Pie](#pie), [Radar](#radar), [Scatter](#scatter), [Candlestick](#candlestick), [Table](#table), [Heatmap](#heatmap), [Funnel](#funnel), [Waterfall](#waterfall), [Calendar](#calendar), [Gauge](#gauge), [Bullet](#bullet), [Stat](#stat), [Timeline](#timeline), [Treemap](#treemap), [Box plot](#box-plot), [Sunburst](#sunburst), [Sankey](#sankey), [Tree](#tree), [Graph](#graph), [Parallel](#parallel), [Theme river](#theme-river), [Histogram](#histogram), [Polar bar](#polar-bar), [Chord](#chord), [Gantt](#gantt), [Lines](#lines), [Map](#map), [Word cloud](#word-cloud), [Dot](#dot), [Mermaid](#mermaid), [Multi chart](#multi-chart)
 - [Keys for tools](#keys-for-tools)
 
 ## Value types
@@ -47,6 +47,7 @@ These keys are accepted by every chart except the table and the multi chart. A c
 | `y` | number | `0` | Vertical offset of the chart inside the SVG. |
 | `margin` | margin | `5` | Margin around the whole chart. |
 | `font_family` | string | `"Roboto"` | Font family of every text. Unregistered names are not rejected: they stay in the SVG while text width measurement silently falls back to `"Roboto"` (see [Fonts](./guide.md#fonts)). |
+| `background_color` | color | theme | Background color of the chart; `"transparent"` draws no background. |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
 | `empty_text` | string |  | Text shown in the middle of the plot when there is no data to draw. |
 
@@ -157,6 +158,7 @@ These keys are accepted by every chart except the table and the multi chart. A c
 | `tooltip_font_weight` | string |  | Font weight of the tooltips, e.g. `"bold"`. None by default. |
 | `texts` | object[] |  | Texts written over the chart, each wherever it is asked for: a copyright line, a watermark. See [`texts[]`](#texts). A theme may have texts as well; these stand in for them. |
 | `animation` | object |  | Animates the chart as it appears; `{}` uses the defaults. Supported by the bar, horizontal bar, line, pie, funnel, sunburst, treemap, sankey, histogram, polar bar and chord charts. |
+| `sketch` | boolean / object | `false` | Draws the chart in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 
 ### `series_list[]`
 
@@ -289,6 +291,7 @@ The same two lists as a band: a point has an error bar where both of its bounds 
 <!-- keys: base.texts -->
 <!-- keys: table.texts = base.texts -->
 <!-- keys: mermaid.texts = base.texts -->
+<!-- keys: dot.texts = base.texts -->
 <!-- keys: multi.texts = base.texts -->
 
 A text is placed by its distances from the edges of the chart, in pixels. With a `left` it starts there, with a `right` it ends there, and with neither it is centered; `top` and `bottom` do the same from above and from below. It is written last, over everything else — and over a part of the chart, where it is put on one. A text that is to have room of its own, such as a line of sources below the axis, asks for it with `reserve`.
@@ -325,6 +328,20 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 | `easing` | string | `"ease"` | CSS easing function: `ease`, `linear`, `ease-in`, `ease-out`, `ease-in-out`. |
 | `delay` | integer ≥ 0 | `80` | Delay in milliseconds between one element and the next (bars, series, slices, levels). |
 
+### `sketch`
+
+<!-- keys: base.sketch -->
+<!-- keys: table.sketch = base.sketch -->
+<!-- keys: mermaid.sketch = base.sketch -->
+<!-- keys: dot.sketch = base.sketch -->
+<!-- keys: multi.sketch = base.sketch -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `roughness` | number | `1` | Wobble and overshoot multiplier for hand-drawn strokes (`0` disables perturbation). |
+| `seed` | integer ≥ 0 | `42` | Deterministic seed for stroke perturbation. |
+| `font_family` | string |  | Optional font family override applied to chart text elements in sketch mode. |
+
 ## Bar
 
 `BarChart::from_json` — Vertical bars, one group per category of `x_axis_data`. A series with `"category": "line"` is drawn as a line; series with the same `stack` pile up; `y_axis_index` binds a series to the right y axis.
@@ -335,6 +352,7 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 |---|---|---|---|
 | `radius` | number |  | Corner radius of the bars. |
 | `series_label_position` | `"top"` / `"inside"` | `"top"` | Where the value labels of the bars go: above their end, or in the middle of the bar, which suits stacked bars (and is the default with `stack_percent`). |
+| `bar_style` | `"bar"` / `"lollipop"` / `"dumbbell"` | `"bar"` | How bar series are drawn: `lollipop` draws a thin stem with a circle head; `dumbbell` draws each series in a category as dots joined by a line and ignores `stack`. Neither `lollipop` nor `dumbbell` plays a grow animation. |
 
 <!-- example: bar -->
 
@@ -359,6 +377,7 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `series_label_position` | `"left"` / `"right"` / `"top"` / `"bottom"` / `"inside"` | `"right"` | Where the value labels go; by default to the right of the bars. |
+| `bar_style` | `"bar"` / `"lollipop"` / `"dumbbell"` | `"bar"` | How bar series are drawn: `lollipop` draws a thin stem with a circle head; `dumbbell` draws each series in a category as dots joined by a line and ignores `stack`. Neither `lollipop` nor `dumbbell` plays a grow animation. |
 
 <!-- example: horizontal_bar -->
 
@@ -374,7 +393,15 @@ A text is placed by its distances from the edges of the chart, in pixels. With a
 
 ## Line
 
-`LineChart::from_json` — Lines over the categories of `x_axis_data`, or over a continuous x axis when `x_axis_values` are given. It has no keys of its own: smooth curves, steps, area fill, markers, mark lines and bands are all [common options](#common-options).
+`LineChart::from_json` — Lines over the categories of `x_axis_data`, or over a continuous x axis when `x_axis_values` are given. Smooth curves, steps, area fill, markers, mark lines and bands are [common options](#common-options). Endpoint series labels (`end_label`) turn two-point or multi-point lines into directly labelled slope charts.
+
+<!-- keys: line -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `end_label` | `"none"` / `"end"` / `"start"` / `"both"` | `"none"` | Draw series labels next to line endpoints: right end only (`"end"`), left start only (`"start"`), or both ends (`"both"` for slope charts). |
+| `end_label_formatter` | string |  | Custom label template for endpoint labels (e.g. `"{a} {c}%"`, supporting `{a}` series name, `{b}` category, `{c}` / `{t}` value). Defaults to `"<series name> <value>"`. |
+| `end_label_avoid_overlap` | boolean | `true` | Vertically separates crowded labels at the same endpoint and draws subtle horizontal/angled leader ticks back to their line ends. |
 
 <!-- example: line -->
 
@@ -600,6 +627,7 @@ The same keys as [`y_axis_configs[]`](#y_axis_configs). What they say of the val
 | `cell_styles` | object[] |  | Styles of single cells. |
 | `texts` | object[] |  | Texts written over the table: a copyright line, a watermark. See [`texts[]`](#texts). |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the table in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 
 ### `cell_styles[]`
 
@@ -839,6 +867,94 @@ The names are written in the font of the x axis, and the scale below each row in
 }
 ```
 
+## Stat
+
+`StatChart::from_json` — KPI and scorecard cards laid out in a grid, each showing a label, a large value, an optional period-over-period delta badge, and an optional sparkline. It takes no `series_list`. When `height` is left out, the chart sets its height to fit the rows (`natural_height`).
+
+<!-- keys: stat -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `items` | object[] |  | The KPI cards, laid out left-to-right, top-to-bottom. See [`items[]`](#items). |
+| `columns` | integer ≥ 0 | `0` | Number of columns; `0` places all cards in a single row. |
+| `gap` | number | `12` | Gap between cards in pixels. |
+| `card_height` | number | `104` | Target height of each card in pixels when sizing the chart naturally. |
+| `value_formatter` | string | `"{t}"` | Format for `value` using `{c}` (raw) or `{t}` (thousands-grouped) placeholders. |
+| `delta_formatter` | string | `"{c}%"` | Format for the magnitude `|delta|`; a direction triangle indicates the sign. |
+| `up_color` | color | `#3BA272` | Color for positive deltas; swap with `down_color` for red-up / green-down conventions. |
+| `down_color` | color | `#EE6666` | Color for negative deltas. |
+| `card_background_color` | color | theme | Card fill color; defaults to the chart or theme `background_color`. |
+| `card_border_color` | color | theme | Card border color; defaults to the theme's `table_border_color`. |
+| `card_radius` | number | `6` | Corner radius of each card in pixels. |
+| `value_font_size` | number | `28` | Font size of the primary value text in pixels. |
+| `label_font_size` | number | `14` | Font size of the card label and delta row in pixels. |
+| `sparkline_type` | `"line"` / `"bar"` | `"line"` | Style of the optional sparkline drawn in each card. |
+
+### `items[]`
+
+<!-- keys: stat.items -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `label` | string |  | Card title shown at the top-left of the card. |
+| `value` | number |  | Numeric value of the KPI; missing or `null` renders as `"-"`. |
+| `value_text` | string |  | Explicit text shown instead of formatting `value`. |
+| `unit` | string |  | Optional unit appended to the formatted `value` (for example `"ms"` or `"%"`). |
+| `delta` | number |  | Period-over-period change (`> 0` up, `< 0` down, `0` flat). |
+| `delta_label` | string |  | Context text following the formatted delta (for example `"vs yesterday"`). |
+| `sparkline` | number[] |  | Optional inline trend values drawn as a sparkline in the lower-right corner. |
+| `color` | color |  | Color override for the card's value text and sparkline. |
+
+<!-- example: stat -->
+
+```json
+{
+  "items": [
+    {"label": "Orders", "value": 3204, "delta": 12.5, "sparkline": [3, 4, 3.5, 5, 6]},
+    {"label": "Latency", "value": 182, "unit": "ms", "delta": -8.1}
+  ]
+}
+```
+
+## Timeline
+
+`TimelineChart::from_json` — Horizontal milestone timeline placing periods left-to-right across the axis, with optional section bands spanning consecutive periods and event cards stacked vertically beneath each period. It takes no `series_list`. When `height` is left out, the chart sets its height to fit all wrapped event cards (`natural_height`).
+
+<!-- keys: timeline -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `periods` | object[] |  | Time periods arranged left-to-right along the timeline. See [`periods[]`](#periods). |
+| `period_gap` | number | `12` | Horizontal gap between adjacent period columns in pixels. |
+| `event_gap` | number | `8` | Vertical gap between stacked event cards in pixels. |
+| `period_height` | number | `36` | Height of each period header box in pixels. |
+| `period_font_size` | number | `14` | Font size of section bands and period headers in pixels. |
+| `event_font_size` | number | `12` | Font size of event card text in pixels. |
+| `event_max_lines` | integer ≥ 0 | `3` | Maximum wrapped lines per event card before truncating with an ellipsis. |
+| `line_color` | color | theme | Color of the horizontal axis line; defaults to `x_axis_stroke_color`. |
+
+### `periods[]`
+
+<!-- keys: timeline.periods -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `label` | string |  | Period label displayed inside the header box (for example `"2024 Q1"`). |
+| `events` | string[] |  | Milestone descriptions stacked top-to-bottom beneath this period. |
+| `section` | string |  | Optional section name; consecutive periods sharing the same section share a band and palette color. |
+| `color` | color |  | Color override for the period header, axis dot, and event cards. |
+
+<!-- example: timeline -->
+
+```json
+{
+  "periods": [
+    {"label": "2024 Q1", "section": "Launch", "events": ["Beta"]},
+    {"label": "2024 Q2", "section": "Launch", "events": ["GA", "1k users"]}
+  ]
+}
+```
+
 ## Treemap
 
 `TreemapChart::from_json` — Rectangles as large as their values. Every series is one rectangle (the first of its `data`); `series_data` nests them.
@@ -880,13 +996,17 @@ The names are written in the font of the x axis, and the scale below each row in
 
 ## Box plot
 
-`BoxPlotChart::from_json` — One box per category of `x_axis_data` and series, from five numbers. The data are in `box_series`, not in `series_list`.
+`BoxPlotChart::from_json` — One box or mirrored kernel-density violin per category of `x_axis_data` and series. Pass five-number summaries in `box_series`, raw sample arrays in `violin_series`, or render `box_series` as violins via `box_style: "violin"`.
 
 <!-- keys: box_plot -->
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `box_series` | object[] |  | The series of boxes; takes the place of `series_list`. |
+| `box_series` | object[] |  | The series of boxes (`[min, q1, median, q3, max]`); takes the place of `series_list`. |
+| `violin_series` | object[] |  | Raw per-category observation arrays drawn as mirrored 1D kernel-density violin contours. |
+| `box_style` | `"box"` / `"violin"` | `"box"` | Rendering style for `box_series`: classic Tukey boxes (`"box"`) or synthesized violin contours (`"violin"`). |
+| `inner_box_show` | boolean | `true` | Draws the whisker spine, inner IQR rectangle, and median dot inside each violin. |
+| `bandwidth` | number > 0 |  | Fixed 1D Gaussian KDE bandwidth in axis units (log exponent units on log axes); omitted uses Silverman's rule of thumb. |
 
 ### `box_series[]`
 
@@ -897,6 +1017,16 @@ The names are written in the font of the x axis, and the scale below each row in
 | `name` | string |  | Name of the series, shown in the legend. |
 | `index` | integer ≥ 0 |  | Position in the color palette; by default the position of the series. |
 | `data` | [number, number, number, number, number][] |  | One box per category: `[min, q1, median, q3, max]`. |
+
+### `violin_series[]`
+
+<!-- keys: box_plot.violin_series -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Name of the series, shown in the legend. |
+| `index` | integer ≥ 0 |  | Position in the color palette; by default the position of the series. |
+| `data` | number[][] |  | One array of raw observations per category (`null` entries skipped). |
 
 <!-- example: box_plot -->
 
@@ -1356,7 +1486,7 @@ The names are written in the font of the x axis, and the scale below each row in
 
 ## Map
 
-`MapChart::from_json` — A map of regions colored by their values. The regions come with the options, as GeoJSON: the chart has no map data of its own. It takes no `series_list`.
+`MapChart::from_json` — A map of regions colored by their values and/or overlaid with geographic scatter or bubble markers (`points`). The regions come with the options, as GeoJSON: the chart has no map data of its own. It takes no `series_list`.
 
 <!-- keys: map -->
 
@@ -1378,6 +1508,25 @@ The names are written in the font of the x axis, and the scale below each row in
 | `border_width` | number | `1` | Width of the borders of the regions; `0` draws none. |
 | `label_show` | boolean | `false` | Writes the name of every region on it; a name that would run into another one is left out. |
 | `visual_map_show` | boolean | `true` | Shows the scale of the colors beside the map: a bar from the smallest value to the largest, or a swatch for every class. |
+| `points` | object[] |  | Geographic scatter / bubble markers overlaid on top of the regions (or plotted on their own when `geo_json` is omitted). |
+| `point_min_size` | number | `4` | Radius in pixels for the smallest `points` value (and default dot radius when points carry no `value`). |
+| `point_max_size` | number | `20` | Radius in pixels for the largest `points` value when scaling bubble areas. |
+| `point_color` | color |  | Uniform fill color for uncategorized `points` when `point_colors` is not set. |
+| `point_colors` | color[] |  | Two or more colors mapped across finite `points[].value` values from smallest to largest. |
+| `point_label_show` | boolean | `false` | Draws non-overlapping labels beside plotted `points`. |
+| `point_label_formatter` | string |  | Label template for `points` supporting `{a}` (category), `{b}` (point name), and `{c}` / `{t}` (value). Defaults to point `name`. |
+
+### `points[]`
+
+<!-- keys: map.points -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | `""` | Display label and tooltip title for the point. |
+| `coord` | [number, number] |  | Geographic coordinates `[longitude, latitude]` in degrees. |
+| `value` | number |  | Numeric value scaled by bubble area between `point_min_size` and `point_max_size` (and colored via `point_colors` when set). |
+| `color` | color |  | Explicit fill color overriding category and `point_colors`. |
+| `category` | string | `""` | Group name colored from the theme palette and listed in the chart legend. |
 
 <!-- example: map -->
 
@@ -1411,9 +1560,51 @@ The names are written in the font of the x axis, and the scale below each row in
 }
 ```
 
+## Word cloud
+
+`WordCloudChart::from_json` — A deterministic spiral word cloud packing weighted words without overlap. It takes no `series_list` or `x_axis_data`; sizes scale from `words[].value` between `min_font_size` and `max_font_size`.
+
+<!-- keys: word_cloud -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `words` | object[] |  | Words and weights to render in the cloud. See [`words[]`](#words). |
+| `min_font_size` | number | `14` | Font size in pixels for the smallest positive weight. |
+| `max_font_size` | number | `52` | Font size in pixels for the largest weight. |
+| `word_gap` | number | `4` | Minimum spacing in pixels preserved around each placed word's bounding box. |
+| `rotation_angles` | number[] | `[0]` | Candidate rotation angles in degrees sampled deterministically per word (e.g. `[0, -90]`). |
+| `seed` | integer | `42` | Deterministic seed controlling spiral starting angles and candidate orientation picks. |
+| `font_weight` | string |  | CSS `font-weight` applied to every word (e.g. `"bold"`); when omitted, the largest words render bold automatically. |
+
+### `words[]`
+
+<!-- keys: word_cloud.words -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Word or short phrase to draw. |
+| `value` | number |  | Relative frequency or importance weight (positive values are placed). |
+| `color` | color |  | Explicit fill color overriding palette and category colors. |
+| `category` | string | `""` | Group name colored from the theme palette and shown in the top legend. |
+
+<!-- example: word_cloud -->
+
+```json
+{
+  "rotation_angles": [0, 0, -90],
+  "words": [
+    {"name": "Rust", "value": 95},
+    {"name": "SVG", "value": 76},
+    {"name": "Mermaid", "value": 64},
+    {"name": "Schema", "value": 52},
+    {"name": "Themes", "value": 41}
+  ]
+}
+```
+
 ## Mermaid
 
-`MermaidChart::from_json` (requires the `mermaid` feature) — A Mermaid diagram (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` or `treemap-beta`). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
+`MermaidChart::from_json` (requires the `mermaid` feature) — A Mermaid diagram (`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`, `timeline`, `packet-beta`, `kanban`, `gitGraph`, `block-beta` or `architecture-beta`). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
 
 <!-- keys: mermaid -->
 
@@ -1421,8 +1612,8 @@ The names are written in the font of the x axis, and the scale below each row in
 |---|---|---|---|
 | `source` | string |  | Mermaid diagram source text. |
 | `theme` | string | `"light"` | Name of the theme: `light`, `dark`, `ant`, `vintage`, `shine`, `walden`, `westeros`, `chalk`, `grafana`, `shadcn`, or one registered with `add_theme`. |
-| `width` | number > 0 | auto | Target width in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`) size automatically to the diagram content. |
-| `height` | number > 0 | auto | Target height in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`) size automatically to the diagram content. |
+| `width` | number > 0 | auto | Target width in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`) size automatically to the diagram content. |
+| `height` | number > 0 | auto | Target height in pixels; when omitted, graph and diagram engines (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`) size automatically to the diagram content. |
 | `x` | number | `0` | Horizontal offset of the chart inside the SVG. |
 | `y` | number | `0` | Vertical offset of the chart inside the SVG. |
 | `margin` | margin | theme | Margin around the diagram. |
@@ -1444,7 +1635,9 @@ The names are written in the font of the x axis, and the scale below each row in
 | `sub_title_height` | number | `20` | Height reserved for the sub-title row. |
 | `texts` | object[] |  | Texts written over the diagram: a copyright line, a watermark. See [`texts[]`](#texts). |
 | `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the diagram in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
 | `allow_links` | boolean | `true` | When `true`, safe `click` / `link` directives wrap nodes in SVG `<a href="...">` elements (allowing `http://`, `https://`, `mailto:`, and relative URLs; blocking `javascript:` / `data:`). Set to `false` to disable all emitted hyperlinks for untrusted input. |
+| `theme_variables` | object |  | Mermaid `themeVariables` overrides (`primaryColor`, `primaryTextColor`, `primaryBorderColor`, `secondaryColor`, `tertiaryColor`, `lineColor`, `background`, `textColor`, `clusterBkg`, `pie1`–`pie12`, `git0`–`git7`, `cScale0`–`cScale11`, etc.), taking precedence over in-source frontmatter or `%%{init}%%` variables. |
 
 <!-- example: mermaid -->
 
@@ -1452,6 +1645,51 @@ The names are written in the font of the x axis, and the scale below each row in
 {
   "title_text": "Request Flow",
   "source": "flowchart LR\n  A[Client] --> B{Gateway}\n  B -->|OK| C[(Database)]"
+}
+```
+
+## Dot
+
+`DotChart::from_json` (requires the `dot` feature) — A Graphviz DOT diagram (`digraph` via layered Sugiyama layout and `graph` / `layout=neato|circo` via Fruchterman–Reingold or circular force layout, supporting clusters, `rankdir`, `rank=same`, `record` / `Mrecord`, HTML `<table ...>` port cells, custom shapes/colors, and edge styles). It does not use `series_list` or `x_axis_data`: the keys below are all it accepts.
+
+<!-- keys: dot -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `source` | string |  | Graphviz DOT diagram source text (`digraph` / `graph`). |
+| `theme` | string | `"light"` | Name of the theme: `light`, `dark`, `ant`, `vintage`, `shine`, `walden`, `westeros`, `chalk`, `grafana`, `shadcn`, or one registered with `add_theme`. |
+| `width` | number > 0 | auto | Target width in pixels; when omitted, automatically sizes to the laid-out diagram content. |
+| `height` | number > 0 | auto | Target height in pixels; when omitted, automatically sizes to the laid-out diagram content. |
+| `x` | number | `0` | Horizontal offset of the chart inside the SVG. |
+| `y` | number | `0` | Vertical offset of the chart inside the SVG. |
+| `margin` | margin | theme | Margin around the diagram. |
+| `font_family` | string | `"Roboto"` | Font family of every text; unregistered names stay in the SVG while text measurement silently falls back to `"Roboto"`. |
+| `background_color` | color | theme | Background color of the diagram. |
+| `title_text` | string |  | Title text rendered above the diagram. |
+| `title_font_size` | number | `18` | Title font size. |
+| `title_font_color` | color | theme | Title font color. |
+| `title_font_weight` | string | `"bold"` | Title font weight. |
+| `title_margin` | margin |  | Margin around the title. |
+| `title_align` | `"left"` / `"center"` / `"right"` | `"center"` | Horizontal alignment of the title. |
+| `title_height` | number | `45` | Height reserved for the title row. |
+| `sub_title_text` | string |  | Sub-title text, drawn under the title. |
+| `sub_title_font_size` | number | `14` | Sub-title font size. |
+| `sub_title_font_color` | color | theme | Sub-title font color. |
+| `sub_title_font_weight` | string |  | Sub-title font weight. |
+| `sub_title_margin` | margin |  | Margin around the sub-title. |
+| `sub_title_align` | `"left"` / `"center"` / `"right"` | `"center"` | Horizontal alignment of the sub-title. |
+| `sub_title_height` | number | `20` | Height reserved for the sub-title row. |
+| `texts` | object[] |  | Texts written over the diagram: a copyright line, a watermark. See [`texts[]`](#texts). |
+| `compact` | boolean | `false` | Emits compact SVG: the same picture, typically 20–30% smaller. |
+| `sketch` | boolean / object | `false` | Draws the diagram in a hand-drawn sketch style (`true` uses the defaults, or pass `roughness`, `seed`, `font_family`). See [`sketch`](#sketch). |
+| `allow_links` | boolean | `false` | When `true`, safe `URL` / `href` attributes wrap nodes and clusters in SVG `<a href="...">` elements (allowing `http://`, `https://`, `mailto:`, and relative URLs; blocking `javascript:` / `data:`). Defaults to `false`. |
+
+<!-- example: dot -->
+
+```json
+{
+  "title_text": "Request Flow",
+  "source": "digraph {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fillcolor=\"#eef2ff\"];\n  Client -> Gateway [label=\"HTTPS\"];\n  Gateway -> Database [label=\"SQL\"];\n}"
 }
 ```
 
@@ -1469,8 +1707,13 @@ The names are written in the font of the x axis, and the scale below each row in
 | `background_color` | color |  | Background color of the whole composition; without one only the children draw their backgrounds. |
 | `child_charts` | array |  | The charts, drawn one below the other: each one the options of its chart type, plus the keys below. |
 | `compact` | boolean | `false` | Emits compact SVG for the composition and every child. |
+| `sketch` | boolean / object | `false` | Draws every child chart that does not explicitly set or disable `sketch` in a hand-drawn sketch style. See [`sketch`](#sketch). |
 | `texts` | object[] |  | Texts written over the whole composition: a copyright line, a watermark. See [`texts[]`](#texts). A child has `texts` of its own, over itself. The room a text reserves is around the `margin`: the children start inside of it, but for those placed by `x` and `y`, which stay where they are put. |
-| `align_plots` | boolean | `false` | Lines up the plots of the children one above the other: they start where the one that starts furthest from the left starts and end where the one that ends furthest from the right ends, whatever their axes take — a candlestick chart and the bars of its volume below it share their x positions. It sets `grid_left` and `grid_right` of the bar, line, candlestick, histogram, scatter, box plot and waterfall children that are not placed by `x` and `y`. |
+| `align_plots` | boolean | `false` | Lines up the plots of the children one above the other: they start where the one that starts furthest from the left starts and end where the one that ends furthest from the right ends, whatever their axes take — a candlestick chart and the bars of its volume below it share their x positions. It sets `grid_left` and `grid_right` of the bar, line, candlestick, histogram, scatter, box plot and waterfall children that are not placed by `x` and `y`. Ignored when `columns > 0`. |
+| `columns` | integer ≥ 0 | `0` | Number of grid columns; `0` disables grid layout and keeps vertical stacking. When `columns > 0`, `align_plots` is ignored, each grid child's `width` is overridden by its spanned cells, children with `x` or `y` stay outside the grid, and a Mermaid child wider than its cell overflows without scaling. |
+| `width` | number |  | Total width of the composition (including margins and reserved text room) in grid mode (`columns > 0`). Without one, column width comes from the widest grid child. |
+| `row_gap` | number |  | Vertical gap between grid rows when `columns > 0`; defaults to `gap`. |
+| `column_gap` | number |  | Horizontal gap between grid columns when `columns > 0`; defaults to `gap`. |
 
 ### `child_charts[]`
 
@@ -1478,9 +1721,11 @@ The names are written in the font of the x axis, and the scale below each row in
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `type` | string |  | Type of the child: `bar` (the default), `line`, `horizontal_bar`, `pie`, `radar`, `table`, `scatter`, `candlestick`, `heatmap`, `funnel`, `waterfall`, `calendar`, `gauge`, `treemap`, `box_plot`, `sunburst`, `sankey`, `tree`, `graph`, `parallel`, `theme_river`, `histogram`, `polar_bar`, `chord`, `gantt`, `map`, `lines`, `bullet` or `mermaid` (with the `mermaid` feature). |
-| `x` | number |  | Horizontal position of the child; with `x` or `y` set, the child is placed there instead of below the previous one. |
+| `type` | string |  | Type of the child: `bar` (the default), `line`, `horizontal_bar`, `pie`, `radar`, `table`, `scatter`, `candlestick`, `heatmap`, `funnel`, `waterfall`, `calendar`, `gauge`, `treemap`, `box_plot`, `sunburst`, `sankey`, `tree`, `graph`, `parallel`, `theme_river`, `histogram`, `polar_bar`, `chord`, `gantt`, `map`, `lines`, `bullet`, `stat`, `timeline`, `mermaid` (with the `mermaid` feature) or `dot` (with the `dot` feature). |
+| `x` | number |  | Horizontal position of the child; with `x` or `y` set, the child is placed there instead of below the previous one or into the grid. |
 | `y` | number |  | Vertical position of the child. |
+| `col_span` | integer ≥ 0 | `1` | Number of grid columns the child spans when `columns > 0` (clamped to `1..=columns`). |
+| `row_span` | integer ≥ 0 | `1` | Number of grid rows the child spans when `columns > 0` (minimum `1`). |
 
 <!-- example: multi -->
 

@@ -8,7 +8,8 @@
 - [输出](#输出)：[图片](#图片)、[精简 SVG](#精简-svg)
 - [数据与标签](#数据与标签)：[空值](#空值数据点)、[标签格式化](#标签格式化占位符)、[标签防重叠](#数据标签防重叠)、[版权声明与水印](#版权声明与水印)
 - [坐标轴](#坐标轴)：[数值轴与时间轴](#数值轴与时间轴)、[坐标轴标题](#坐标轴标题)
-- [图表](#图表)：[折线区间带](#折线区间带)、[气泡图](#气泡图)、[边际直方图](#边际直方图)、[密度等高线](#密度等高线)、[直方图](#直方图)、[极坐标柱状图](#极坐标柱状图)、[和弦图](#和弦图)、[甘特图](#甘特图)、[地图](#地图)、[流向线](#流向线)、[子弹图](#子弹图)、[表格中的迷你图](#表格中的迷你图)、[上下排列的图表](#上下排列的图表)、[Mermaid 图表](#mermaid-图表)
+- [图表](#图表)：[折线区间带](#折线区间带)、[气泡图](#气泡图)、[边际直方图](#边际直方图)、[密度等高线](#密度等高线)、[直方图](#直方图)、[极坐标柱状图](#极坐标柱状图)、[和弦图](#和弦图)、[甘特图](#甘特图)、[地图](#地图)、[流向线](#流向线)、[子弹图](#子弹图)、[指标卡](#指标卡)、[时间轴](#时间轴)、[小提琴图](#小提琴图)、[坡度图](#坡度图与端点标签)、[词云图](#词云图)、[表格中的迷你图](#表格中的迷你图)、[上下排列的图表](#上下排列的图表)、[Mermaid 图表](#mermaid-图表)
+- [命令行](#命令行)
 - [字体](#字体)
 
 ## 创建图表
@@ -464,6 +465,26 @@ Rust 中使用 `GanttChart::new(vec![("调研", start, end).into()])`，时间�
 
 Rust 中使用 `MapChart::new(MapRegion::from_geo_json(text, "name")?, data)`。
 
+**地理散点与气泡叠加图层。** 通过 `points`（Rust 中为 `MapPoint`）可在行政区域底图上叠加 `(经度, 纬度)` 点位或单独绘制地理散点。点位 `value` 会按面积比例缩放于 `point_min_size` 与 `point_max_size` 之间，`category` 自动按主题色板分组并生成图例，`point_label_show` 会自动避让绘制点位标签：
+
+<p align="center">
+  <img src="../asset/image/map-bubble.png" width="75%" alt="地图区域的地理气泡叠加图层">
+</p>
+
+```rust
+use charts_rs::{MapChart, MapPoint};
+
+let mut chart = MapChart::new(vec![], vec![]);
+chart.point_label_show = true;
+chart.points = vec![
+    MapPoint::new("Core A", 110.2, 29.7, 760.0),
+    MapPoint::new("Edge B", 102.2, 25.5, 210.0),
+];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<circle"));
+assert!(svg.contains("Core A"));
+```
+
 **服务端预置命名地图。** 在 HTTP / MCP 服务中，不必每次请求都传输完整的 GeoJSON：可以在启动时调用 `register_geo_json` 预加载，然后在 JSON 中通过名称引用（`list_geo_json()` 可列出已注册的地图名称）。注意仓库中的 `asset/geo/china` 数据仅存在于代码仓库中，不会打包进发布的 crate：
 
 ```rust,no_run
@@ -546,6 +567,116 @@ Rust：`LinesChart::new(vec![((0.0, 0.0), (40.0, 30.0), 80.0).into()])`。
 
 Rust：`BulletChart::new(vec![("CPU", 72.0, 80.0).into()])`，三个值依次是名称、实际值和目标值；`Bullet` 还可以设置色带、刻度范围和颜色。
 
+### 指标卡
+
+`StatChart` 用横向单行或 N 列网格卡片展示核心 KPI，每张卡片包含主标签、大号数值、同比/环比涨跌徽章以及可选迷你走势图。省略 `height` 时，图表会自动按行数计算高度；需要「涨红跌绿」时对调 `up_color` 和 `down_color` 即可。
+
+<p align="center">
+  <img src="../asset/image/stat.png" width="80%" alt="四张 KPI 指标卡">
+</p>
+
+```json
+{
+  "items": [
+    {"label": "Revenue", "value_text": "$128.4K", "delta": 6.2, "delta_label": "vs yesterday", "sparkline": [92, 98, 105, 101, 114, 121, 128]},
+    {"label": "Orders", "value": 3204, "delta": 12.5, "sparkline": [2400, 2650, 2520, 2890, 3010, 3120, 3204]}
+  ]
+}
+```
+
+Rust：`StatChart::new(vec![("Orders", 3204.0).into()])` 用标题和数值创建指标卡，还可在每个 `StatItem` 上设置 `delta`、`unit`、`value_text` 或 `sparkline`。
+
+### 时间轴
+
+`TimelineChart` 将各个时间节点沿水平轴从左到右排列，支持为相邻阶段绘制统一的分段色带，并在每个节点下方纵向堆叠事件卡片。较长的事件文本会按 `event_max_lines` 自动换行并在超出时截断；省略 `height` 时画布会自动适应内容高度。
+
+<p align="center">
+  <img src="../asset/image/timeline.png" width="80%" alt="产品路线图时间轴">
+</p>
+
+```json
+{
+  "periods": [
+    {"label": "2024 Q1", "section": "Launch", "events": ["Beta"]},
+    {"label": "2024 Q2", "section": "Launch", "events": ["GA", "1k users"]}
+  ]
+}
+```
+
+Rust：`TimelineChart::new(vec![("2024", vec!["Beta"]).into()])` 用节点标签和事件列表创建时间轴，也可在每个 `TimelinePeriod` 上设置 `section` 或 `color` 分组着色。
+
+### 小提琴图
+
+向 `BoxPlotChart` 的 `violin_series`（Rust 中使用 `ViolinSeries`）传入每个类目的原始样本数组，或在 `box_series` 上设置 `"box_style": "violin"`，即可绘制镜像一维高斯核密度小提琴图：
+
+<p align="center">
+  <img src="../asset/image/box-plot-violin.png" width="75%" alt="接口延迟小提琴图">
+</p>
+
+```rust
+use charts_rs::{BoxPlotChart, ViolinSeries};
+
+let chart = BoxPlotChart::new_violin(
+    vec![ViolinSeries::new(
+        "Latency",
+        vec![vec![12.0, 14.0, 15.0, 18.0, 40.0, 42.0]],
+    )],
+    vec!["Search".to_string()],
+);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<polygon"));
+```
+
+可通过 `"inner_box_show": false` 关闭内部 IQR 箱体与中位数圆点，或通过 `"bandwidth"` 手动指定核密度带宽（覆盖 Silverman 经验法则）。
+
+### 坡度图与端点标签
+
+在 `LineChart` 上设置 `"end_label": "both"`（或 `"end"` / `"start"`），可在折线起点和/或终点旁直接标注系列名与数值，将两期折线转换为坡度图（Slope Chart），并自动进行纵向避让：
+
+<p align="center">
+  <img src="../asset/image/line-slope.png" width="75%" alt="云数据库份额坡度图">
+</p>
+
+```rust
+use charts_rs::{EndLabelPosition, LineChart};
+
+let mut chart = LineChart::new(
+    vec![
+        ("PostgreSQL", vec![38.0, 49.0]).into(),
+        ("MySQL", vec![34.0, 26.0]).into(),
+    ],
+    vec!["2023".to_string(), "2025".to_string()],
+);
+chart.end_label = EndLabelPosition::Both;
+chart.end_label_formatter = Some("{a} {c}%".to_string());
+chart.y_axis_hidden = true;
+chart.legend.show = Some(false);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("PostgreSQL 49%"));
+```
+
+### 词云图
+
+`WordCloudChart` 使用固定种子的阿基米德螺旋与方向包围盒防重叠算法排版词条（`seed` 保证确定性输出，`rotation_angles` 可混排横排与竖排角度，并同时适配英文与 CJK 字符宽度）：
+
+<p align="center">
+  <img src="../asset/image/word-cloud.png" width="75%" alt="Rust 与 AI 系统架构词云图">
+</p>
+
+```rust
+use charts_rs::{WordCloudChart, WordCloudItem};
+
+let mut chart = WordCloudChart::new(vec![
+    WordCloudItem::new("Rust", 100.0),
+    WordCloudItem::new("SVG", 78.0),
+    WordCloudItem::new("Mermaid", 64.0),
+    WordCloudItem::new("Schema", 48.0),
+]);
+chart.rotation_angles = vec![0.0, -90.0];
+let svg = chart.svg().unwrap();
+assert!(svg.contains("Rust"));
+```
+
 ### 表格中的迷你图
 
 `TableChart` 中值为数字数组的单元格会画成迷你图：代替文字画一条反映这组数值走势的小折线，最小值在单元格底部、最大值在顶部，最后一个值上有圆点。
@@ -596,9 +727,58 @@ Rust：`table.sparklines.push(TableSparkline { indexes: vec![1, 2], values: vec!
 
 图库中的完整示例见 `asset/multi_chart/aligned.json`：一个月的价格和均线、下方的成交量、再下方的 MACD。成交量柱和 MACD 柱按当天涨跌着红色或绿色（系列的 `colors`，每根柱一个颜色），调色板第一个颜色（图例里 K 线和柱子用的颜色）设为灰色。
 
+### 网格布局
+
+在 `MultiChart` 顶层设置 `columns`（可搭配 `width`、`row_gap`、`column_gap`），并在子图表上指定 `col_span` 和 `row_span`，即可按网格自动排布一页纸报表。网格模式下将忽略 `align_plots` 并以单元格宽度覆盖子图表自身的 `width`；带有显式 `x`、`y` 的子图表仍停留在固定位置；Mermaid 子图表若超出单元格宽度则直接溢出而不缩放。
+
+<p align="center">
+  <img src="../asset/image/multi-grid.png" width="75%" alt="两列网格排布的多图表组合">
+</p>
+
+```json
+{
+  "columns": 2,
+  "width": 900,
+  "gap": 12,
+  "child_charts": [
+    {"type": "line", "col_span": 2, "height": 260, "x_axis_data": ["Mon", "Tue", "Wed"],
+     "series_list": [{"name": "Web", "data": [120, 182, 191]}]},
+    {"type": "pie", "height": 280, "series_list": [{"name": "Search", "data": [45]}, {"name": "Direct", "data": [28]}]},
+    {"type": "bar", "height": 280, "x_axis_data": ["N", "S"], "series_list": [{"name": "Orders", "data": [180, 240]}]}
+  ]
+}
+```
+
+### 手绘草图模式
+
+在 JSON 中设置 `"sketch": true`（或 `{"roughness": 1.1, "seed": 7}`），或在 Rust 中设置 `chart.sketch = Some(SketchConfig::default())`，即可让数据图表、表格、`MultiChart` 组合图与 Mermaid 图表以决定性的多遍手绘描边与微微泛笔轮廓渲染：
+
+<p align="center">
+  <img src="../asset/image/bar-sketch.png" width="60%" alt="手绘风格柱折混合图">
+</p>
+
+```rust
+use charts_rs::{BarChart, SketchConfig};
+
+let mut chart = BarChart::new(
+    vec![("Visits", vec![120.0, 185.0, 160.0]).into()],
+    vec!["Mon".into(), "Tue".into(), "Wed".into()],
+);
+chart.sketch = Some(SketchConfig {
+    roughness: 1.1,
+    seed: 7,
+    font_family: None,
+});
+let svg = chart.svg().unwrap();
+assert!(svg.starts_with("<svg"));
+```
+
+- **继承与单图关闭**：`MultiChart` 会将 `sketch` 自动继承给未显式配置或关闭（`"sketch": false`）的子图表。
+- **Mermaid `look: handDrawn`**：在 Mermaid 源码的 YAML frontmatter 或 `%%{init}%%` 中设置 `look: handDrawn`（可选 `handDrawnSeed`）即可开启手绘模式；JSON 中显式传入 `"sketch": false` 可关闭回默认风格。
+
 ### Mermaid 图表
 
-在 `Cargo.toml` 中开启可选 feature `mermaid`，即可无浏览器纯 Rust 渲染 Mermaid 图表（支持 `flowchart` / `graph`、`sequenceDiagram`、`stateDiagram` / `stateDiagram-v2`、`classDiagram` / `classDiagram-v2`、`erDiagram`、`mindmap`、`quadrantChart`、`pie`、`gantt`、`sankey-beta`、`xychart-beta`、`radar-beta` / `radar` 与 `treemap-beta` / `treemap`）：
+在 `Cargo.toml` 中开启可选 feature `mermaid`，即可无浏览器纯 Rust 渲染 Mermaid 图表（支持 `flowchart` / `graph`、`sequenceDiagram`、`stateDiagram` / `stateDiagram-v2`、`classDiagram` / `classDiagram-v2`、`erDiagram`、`mindmap`、`quadrantChart`、`pie`、`gantt`、`sankey-beta`、`xychart-beta`、`radar-beta` / `radar`、`treemap-beta` / `treemap`、`timeline`、`packet-beta` / `packet`、`kanban`、`gitGraph`、`block-beta` / `block` 与 `architecture-beta` / `architecture`）：
 
 ```toml
 [dependencies]
@@ -641,14 +821,121 @@ chart.width = 720.0;
 let _themed_svg = chart.svg().unwrap();
 ```
 
-- **自适应尺寸与缩放**：`flowchart`、`sequenceDiagram`、`stateDiagram`、`classDiagram`、`erDiagram` 与 `mindmap` 在 `width`/`height` 为 `0` 时按内容自适应大小；显式设置宽高时通过 `viewBox` 等比缩放。
-- **语法校验与诊断**：`mermaid_validate(source)` 覆盖全部 13 类图表的预处理、语法与语义校验（如 Sankey 环检测、Pie 全零值校验），出错时返回带行号及拼写提示的 `Error::Mermaid`（如 `stateDiagram-v3` 提示 `stateDiagram-v2`，flowchart 中误用 `->>` 提示改用 `-->`）。
-- **Frontmatter 与 `%%{init}%%` 配置透传**：支持 `title`、`config.theme`、`config.fontFamily`、`config.flowchart.{curve, nodeSpacing, rankSpacing}`（`basis` / `linear` / `step`）、`config.sequence.{mirrorActors, showSequenceNumbers}` 与 `config.xyChart.showLegend`。Rust / JSON API 显式传入的选项优先级高于源码配置。
+- **自适应尺寸与缩放**：`flowchart`、`sequenceDiagram`、`stateDiagram`、`classDiagram`、`erDiagram`、`mindmap`、`packet-beta`、`kanban`、`gitGraph`、`block-beta` 与 `architecture-beta` 在 `width`/`height` 为 `0` 时按内容自适应大小；显式设置宽高时通过 `viewBox` 等比缩放。
+- **语法校验与诊断**：`mermaid_validate(source)` 覆盖全部 19 类图表的预处理、语法与语义校验（如 Sankey 环检测、Pie 全零值校验），出错时返回带行号及拼写提示的 `Error::Mermaid`（如 `stateDiagram-v3` 提示 `stateDiagram-v2`，flowchart 中误用 `->>` 提示改用 `-->`）。
+- **Frontmatter 与 `%%{init}%%` 配置透传**：支持 `title`、`config.theme`（`base` / `default` / `neutral` / `dark` / `forest`）、`config.themeVariables`（`primaryColor`、`primaryTextColor`、`primaryBorderColor`、`secondaryColor`、`tertiaryColor`、`lineColor`、`textColor`、`titleColor`、`background`、`darkMode`、`clusterBkg`、`clusterBorder`、`edgeLabelBackground`、`noteBkgColor`、`noteBorderColor`、`noteTextColor` 以及 `pie1`–`pie12`、`git0`–`git7`、`cScale0`–`cScale11`、`actor*`、`quadrant*`）、`config.fontFamily`、`config.fontSize`、`config.look`（`handDrawn` / `classic`）、`config.handDrawnSeed`、`config.flowchart.{curve, nodeSpacing, rankSpacing}`（`basis` / `linear` / `step`）、`config.sequence.{mirrorActors, showSequenceNumbers}` 与 `config.xyChart.showLegend`。使用 `theme: base` 或仅设置 `primaryColor` 时，系统会自动推导边框、标题栏、子图底色以及符合对比度的节点文字颜色；Rust (`chart.theme_variables`) 与 JSON (`"theme_variables"`) 显式传入的选项优先级高于源码配置。
 - **连线路由**：flowchart、state、class 和 ER 的连线默认是带圆角的正交折线，从节点朝向布局方向的那一侧出入，并在平直的边上均匀分布。flowchart 写 `curve: basis` 时改为平滑曲线（仍然垂直离开节点）；`curve: linear` 保持中心到中心的直线；`curve: step` 等同于默认的正交折线。
 - **子图方向**：在 flowchart 的 `subgraph` 内写 `direction TB|BT|LR|RL`，该子图会按自己的方向独立布局，再作为一个整体放进外层（支持嵌套）。与 Mermaid 一致：如果有边把子图内部节点连到外部，子图方向会被忽略；连到子图本身的边不受影响。
 - **无障碍与安全超链接**：`accTitle:` 与 `accDescr:` / `accDescr { ... }` 会在根 `<svg>` 上输出 `role="img"`、`aria-labelledby`、`aria-describedby`、`<title>` 与 `<desc>`。`flowchart` / `classDiagram` / `stateDiagram` 中的 `click` / `link` 指令会按协议白名单（仅允许 `http://`、`https://`、`mailto:` 和相对路径，拦截 `javascript:` / `data:`）输出 `<a href="...">`，可通过 `chart.allow_links = false` 或 JSON `"allow_links": false` 全局关闭。
 - **语法与样式**：默认继承 `charts-rs` 当前主题配色，支持 `style`、`classDef`、`class`、`:::`、`linkStyle`、v11 `A@{ shape: doc, label: "..." }` 节点语法、多行 Markdown 富文本标签（`` "`...`" ``，支持 `**粗体**` / `*斜体*`），以及甘特图 `excludes` / `includes` / `weekday` / `tickInterval` / `vert` 纵向参考线。
 - **组合图表**：`MermaidChart` 实现了 `Chart` trait，并可直接作为 `"type": "mermaid"` 嵌入 `MultiChart`。
+
+### Graphviz DOT 图表
+
+在 `Cargo.toml` 中开启可选 feature `dot`，即可无系统 `graphviz` 依赖、纯 Rust 校验并渲染 Graphviz DOT 图表（`digraph` 走内部 Sugiyama 分层引擎，`graph` 与 `layout=neato|circo` 走力导向 / 环形无重叠布局）：
+
+```toml
+[dependencies]
+charts-rs = { version = "2", features = ["dot"] }
+```
+
+```rust
+use charts_rs::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
+
+let src = r##"
+digraph Architecture {
+  rankdir=LR;
+  node [shape=box, style="rounded,filled", fillcolor="#eef2ff"];
+  Client -> Gateway [label="HTTPS"];
+  Gateway -> Database [label="SQL"];
+}
+"##;
+
+dot_validate(src).unwrap();
+let svg = dot_to_svg(src).unwrap();
+let dark_svg = dot_to_svg_with_theme(src, "dark").unwrap();
+
+let mut chart = DotChart::new(src);
+chart.allow_links = true; // 如需保留安全 URL/href 超链接可显式开启
+let _linked = chart.svg().unwrap();
+```
+
+- **支持的语法子集**：`strict`、`digraph`（`->`）与无向 `graph`（`--`）、作用域级 `graph`/`node`/`edge` 默认属性、嵌套 `subgraph cluster_*`、`rank=same|min|max|source|sink`、`record`/`Mrecord` 与 HTML `<table ...>` 端口锚点（`node:port[:compass]`）、CSS/X11/HSV 配色、自动文本对比度兜底以及 `splines=ortho|spline|polyline|line|none`。
+- **超链接安全策略**：为避免不受信任的 DOT 文本注入链接，`allow_links` 默认为 `false`；设为 `true` 后会对符合协议白名单的 `URL`/`href` 渲染 `<a href="...">`。
+
+## 命令行
+
+安装单文件 `charts-rs` 命令行工具（无需 Node.js 或无头浏览器）：
+
+```sh
+cargo install charts-rs --features cli
+```
+
+常用用法（渲染 Mermaid、JSON 图表、标准输入输出管道与 CI 校验）：
+
+```sh
+# 将 Mermaid 文件渲染为深色主题、2 倍分辨率的 PNG
+charts-rs -i flow.mmd -o flow.png -t dark -s 2
+
+# 将 JSON 图表配置（含 "type": "bar" 等）渲染为 SVG
+charts-rs -i chart.json -o chart.svg
+
+# 无 "type" 字段的 JSON 可通过 --type 指定图表类型
+charts-rs -i metrics.json --type line -o metrics.png
+
+# 从标准输入读取并输出到标准输出
+cat a.mmd | charts-rs -i - -o - > a.svg
+
+# 仅校验不输出文件，报错带行号，适合 CI 与 pre-commit
+charts-rs --check docs/*.mmd
+```
+
+运行 `charts-rs --help` 查看完整参数列表（`-i`/`--input`、`-o`/`--output`、`-e`/`--outputFormat`、`--type`、`--check`、`-t`/`--theme`、`-w`/`--width`、`-H`/`--height`、`-b`/`--backgroundColor`、`-s`/`--scale`、`-c`/`--configFile`、`--font`、`--font-family`、`-q`/`--quiet`、`--list-types`、`--list-themes`）。
+
+- **输入与输出识别**：`.mmd`/`.mermaid` 识别为 Mermaid，`.dot`/`.gv` 识别为 Graphviz DOT，`.json` 识别为 JSON（未含 `"type"` 字段时用 `--type` 指定）；stdin（`-`）与其他扩展名在去除前导空白与注释后，以 `{` 开头按 JSON 解析，以 `[strict] digraph` 或 `[strict] graph [id]? {` 开头按 DOT 解析，否则按 Mermaid 解析。未传 `-o` 时，文件输出到 `<input>.<ext>`（如 `flow.mmd.svg`），stdin 输出到 stdout。输出格式优先取 `-e`，其次取 `-o` 扩展名（`.svg`、`.png`、`.jpg`/`.jpeg`、`.webp`、`.avif`）。
+- **配置优先级**：`-c` 配置文件 < 输入文档 < 命令行参数。命令行覆盖项（`-t`、`-w`、`-H`、`-b`/`--backgroundColor`、`--font-family`）同时适用于全部数据图表与 Mermaid。
+- **退出码**：`0` 成功，`1` 输入无效 / 校验失败 / 渲染或读写错误，`2` 参数用法错误。
+- **与 `mmdc` 的差异**：`-t`/`--theme` 使用 `charts-rs` 主题名（`--list-themes` 查看），其中 `default` 会自动映射为 `light`；`-c` 接收 `charts-rs` 图表 JSON 选项而非 Mermaid JS 配置（Mermaid 配置请在源码中使用 YAML frontmatter 或 `%%{init}%%`）；暂不包含 `--watch`、预编译二进制 / Homebrew / Docker、`-C` CSS、`-p` puppeteer 配置与 PDF 输出。
+
+### Markdown 文档
+
+输入 `.md` / `.markdown` 文件时，CLI 会扫描围栏代码块中的 `mermaid`（开启 `mermaid` feature 时）、`dot` / `graphviz`（开启 `dot` feature 时）、`charts-rs` 与 `chart`（需含顶层 `"type"` 字段的 JSON）；其他语言代码块以及更外层嵌套围栏（如四反引号包裹的三反引号示例）会原样保留：
+
+```sh
+# 将代码块渲染为按内容哈希命名的 SVG 文件，连同输出文档写入 out/
+charts-rs -i README.md -o out/
+
+# 将光栅 PNG 图片输出到相对于输出文档的 img/ 目录
+charts-rs -i README.md -o out/ -a img -e png
+
+# 将 SVG 直接内联写入输出 Markdown，或通过 stdout 输出内联结果
+charts-rs -i README.md --inline -o README.rendered.md
+charts-rs -i README.md -o - > README.rendered.md
+
+# 仅校验文档中的全部图表代码块，报错附带 Markdown 绝对行号
+charts-rs --check docs/*.md
+```
+
+- **缓存与防误覆盖**：外置图片按 `<chart_type>-<hash>.<ext>` 命名（哈希基于图表类型、合并后的配置与库版本计算）；目标文件已存在时会直接复用（计入 `cached`）。若 `-o` 指向输入文件本身，CLI 会拒绝覆盖并报错退出（状态码 `2`）。
+- **逐块容错与行号诊断**：单个代码块出错不会中断整篇文档渲染；失败块会原样保留并在前方插入 HTML 诊断注释（`<!-- charts-rs: line N: ... -->`），同时按 Markdown 绝对行号输出错误并返回退出码 `1`。
+
+也可在 Rust 代码中直接调用无 IO 的 `render_markdown`：
+
+```rust
+use charts_rs::{MarkdownOptions, render_markdown};
+
+let md = r#"
+# Report
+
+~~~charts-rs
+{"type": "bar", "series_list": [{"name": "A", "data": [10, 20]}], "x_axis_data": ["X", "Y"]}
+~~~
+"#;
+
+let out = render_markdown(md, &MarkdownOptions::default());
+assert!(out.issues.is_empty());
+assert!(out.markdown.contains("<svg"));
+```
 
 ## 字体
 

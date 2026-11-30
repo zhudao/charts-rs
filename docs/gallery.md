@@ -4,7 +4,7 @@ Every chart type of `charts-rs`, with its variants. The JSON these pictures
 are made of is under [`asset/`](../asset) and in [`tests/image.rs`](../tests/image.rs);
 every option is described in the [JSON reference](./json.md).
 
-[Bar](#bar) · [Horizontal bar](#horizontal-bar) · [Line](#line) · [Pie](#pie) · [Radar](#radar) · [Scatter](#scatter) · [Candlestick](#candlestick) · [Table](#table) · [Heatmap](#heatmap) · [Funnel](#funnel) · [Waterfall](#waterfall) · [Calendar](#calendar) · [Gauge](#gauge) · [Bullet](#bullet) · [Treemap](#treemap) · [Box plot](#box-plot) · [Sunburst](#sunburst) · [Multi chart](#multi-chart) · [Sankey](#sankey) · [Tree](#tree) · [Graph](#graph) · [Parallel](#parallel) · [Theme River](#theme-river) · [Histogram](#histogram) · [Polar bar](#polar-bar) · [Chord](#chord) · [Gantt](#gantt) · [Map](#map) · [Lines](#lines) · [Mermaid](#mermaid)
+[Bar](#bar) · [Horizontal bar](#horizontal-bar) · [Line](#line) · [Pie](#pie) · [Radar](#radar) · [Scatter](#scatter) · [Candlestick](#candlestick) · [Table](#table) · [Heatmap](#heatmap) · [Funnel](#funnel) · [Waterfall](#waterfall) · [Calendar](#calendar) · [Gauge](#gauge) · [Bullet](#bullet) · [Stat](#stat) · [Timeline](#timeline) · [Treemap](#treemap) · [Box plot](#box-plot) · [Sunburst](#sunburst) · [Multi chart](#multi-chart) · [Sankey](#sankey) · [Tree](#tree) · [Graph](#graph) · [Parallel](#parallel) · [Theme River](#theme-river) · [Histogram](#histogram) · [Polar bar](#polar-bar) · [Chord](#chord) · [Gantt](#gantt) · [Map](#map) · [Lines](#lines) · [Mermaid](#mermaid)
 
 ## Bar
 
@@ -18,10 +18,16 @@ every option is described in the [JSON reference](./json.md).
   <img src="../asset/image/texts.png" width="49%" alt="Bar chart with overlay text">
 </p>
 
+<p align="center">
+  <img src="../asset/image/bar-lollipop.png" width="49%" alt="Lollipop bar chart">
+  <img src="../asset/image/bar-sketch.png" width="49%" alt="Hand-drawn sketch bar chart">
+</p>
+
 ## Horizontal bar
 
 <p align="center">
   <img src="../asset/image/horizontal-bar.png" width="49%" alt="Horizontal bar chart">
+  <img src="../asset/image/horizontal-bar-dumbbell.png" width="49%" alt="Dumbbell horizontal bar chart">
 </p>
 
 ## Line
@@ -34,6 +40,10 @@ every option is described in the [JSON reference](./json.md).
 <p align="center">
   <img src="../asset/image/line-bump.png" width="49%" alt="Bump line chart">
   <img src="../asset/image/line-band.png" width="49%" alt="Line chart with confidence band">
+</p>
+
+<p align="center">
+  <img src="../asset/image/line-slope.png" width="49%" alt="Slope chart">
 </p>
 
 ## Pie
@@ -125,6 +135,18 @@ every option is described in the [JSON reference](./json.md).
   <img src="../asset/image/bullet.png" width="49%" alt="Bullet">
 </p>
 
+## Stat
+
+<p align="center">
+  <img src="../asset/image/stat.png" width="75%" alt="Stat">
+</p>
+
+## Timeline
+
+<p align="center">
+  <img src="../asset/image/timeline.png" width="75%" alt="Timeline">
+</p>
+
 ## Treemap
 
 <p align="center">
@@ -135,6 +157,7 @@ every option is described in the [JSON reference](./json.md).
 
 <p align="center">
   <img src="../asset/image/box-plot.png" width="49%" alt="Box plot">
+  <img src="../asset/image/box-plot-violin.png" width="49%" alt="Violin plot">
 </p>
 
 ## Sunburst
@@ -148,6 +171,10 @@ every option is described in the [JSON reference](./json.md).
 <p align="center">
   <img src="../asset/image/multi-chart.webp" width="49%" alt="Multi chart">
   <img src="../asset/image/multi-aligned.png" width="49%" alt="Multi chart with its plots lined up">
+</p>
+
+<p align="center">
+  <img src="../asset/image/multi-grid.png" width="49%" alt="Multi chart in a grid">
 </p>
 
 ## Sankey
@@ -211,12 +238,19 @@ every option is described in the [JSON reference](./json.md).
 
 <p align="center">
   <img src="../asset/image/map.png" width="49%" alt="Map">
+  <img src="../asset/image/map-bubble.png" width="49%" alt="Geo bubble map">
 </p>
 
 ## Lines
 
 <p align="center">
   <img src="../asset/image/lines.png" width="49%" alt="Lines">
+</p>
+
+## Word cloud
+
+<p align="center">
+  <img src="../asset/image/word-cloud.png" width="49%" alt="Word cloud">
 </p>
 
 ## Mermaid
@@ -282,4 +316,40 @@ every option is described in the [JSON reference](./json.md).
   <img src="../asset/image/mermaid-sequence.png" width="40%" alt="Mermaid sequence diagram">
   <img src="../asset/image/mermaid-er.png" width="34%" alt="Mermaid ER diagram">
   <img src="../asset/image/mermaid-state.png" width="22%" alt="Mermaid state diagram">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-timeline.png" width="98%" alt="Mermaid timeline diagram">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-packet.png" width="98%" alt="Mermaid packet diagram">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-kanban.png" width="98%" alt="Mermaid kanban board">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-git-graph.png" width="98%" alt="Mermaid git graph">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-block.png" width="98%" alt="Mermaid block diagram">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-architecture.png" width="98%" alt="Mermaid architecture diagram">
+</p>
+
+<p align="center">
+  <img src="../asset/image/mermaid-sketch.png" width="49%" alt="Mermaid hand-drawn sketch flowchart">
+  <img src="../asset/image/mermaid-theme-variables.png" width="49%" alt="Mermaid flowchart customized with themeVariables">
+</p>
+
+## Graphviz DOT
+
+<p align="center">
+  <img src="../asset/image/dot-digraph.png" width="52%" alt="Graphviz DOT directed service architecture">
+  <img src="../asset/image/dot-graph.png" width="45%" alt="Graphviz DOT undirected cluster network">
 </p>

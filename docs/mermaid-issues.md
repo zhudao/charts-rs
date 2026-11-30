@@ -692,23 +692,23 @@ warning: unused import: `Error`
 | ID | 方向 | 标题 | 价值 | 工作量 | 状态 |
 |---|---|---|---|---|---|
 | [E-01](#e-01-配置项透传frontmatter--init) | 配置 | frontmatter / `%%{init}%%` 配置项透传（目前只识别 `theme`） | 高 | M | 已完成 (`579773b`) |
-| [E-02](#e-02-themevariables-自定义主题变量) | 配置 | `themeVariables` 自定义主题变量 | 高 | M | 待处理 |
+| [E-02](#e-02-themevariables-自定义主题变量) | 配置 | `themeVariables` 自定义主题变量 | 高 | M | 已完成 |
 | [E-03](#e-03-svg-语义化结构idclassdata-属性) | 输出 | SVG 语义化结构（id / class / data-* 属性） | 高 | M | 待处理 |
 | [E-04](#e-04-可访问性acctitle--accdescr) | 输出 | 可访问性：`accTitle` / `accDescr` 输出为 `<title>` / `<desc>` | 中 | S | 已完成 (`820103e`) |
 | [E-05](#e-05-click--链接交互) | 输出 | `click` / 链接，输出为 SVG `<a>` | 中 | S–M | 已完成 (`c76b6a4`, `11ae027`) |
-| [E-06](#e-06-markdown-文档批量渲染) | 工具 | Markdown 文档中 ```` ```mermaid ```` 代码块的批量渲染 | 高 | M | 待处理 |
-| [E-07](#e-07-命令行工具mmdc-替代) | 工具 | 命令行工具（`mmdc` 的纯 Rust 替代） | 高 | M | 待处理 |
+| [E-06](#e-06-markdown-文档批量渲染) | 工具 | Markdown 文档中 ```` ```mermaid ```` 代码块的批量渲染 | 高 | M | 已完成 |
+| [E-07](#e-07-命令行工具mmdc-替代) | 工具 | 命令行工具（`mmdc` 的纯 Rust 替代） | 高 | M | 已完成 |
 | [E-08](#e-08-wasm--python--nodejs-绑定) | 工具 | WASM / Python / Node.js 绑定 | 中 | L | 待处理 |
 | [E-09](#e-09-新增图表类型) | 覆盖 | 新增图表类型（timeline、journey、gitGraph、block、packet、kanban…） | 高 | 每种 M–L | 待处理 |
 | [E-10](#e-10-flowchart-高级特性) | 覆盖 | flowchart 高级特性（边 id 与动画、曲线样式、间距配置） | 中 | M | 待处理 |
 | [E-11](#e-11-sequence-高级特性) | 覆盖 | sequence 高级特性（`autonumber` 参数、`links`、参与者类型扩展） | 中 | M | 待处理 |
 | [E-12](#e-12-诊断与错误体验) | 体验 | 诊断与错误体验（列号、代码片段、"您是否想写…"提示、宽松模式） | 高 | M | 已完成 (`f466e64`) |
 | [E-13](#e-13-解析与渲染分离公开-ast--布局结果) | API | 解析与渲染分离：公开 AST / 布局结果 | 中 | L | 待处理 |
-| [E-14](#e-14-布局质量提升) | 布局 | 布局质量提升（交叉最小化、正交路由、Brandes-Köpf 坐标） | 高 | L–XL | 待处理 |
+| [E-14](#e-14-布局质量提升) | 布局 | 布局质量提升（交叉最小化、正交路由、Brandes-Köpf 坐标） | 高 | L–XL | 已完成 |
 | [E-15](#e-15-文本排版增强) | 排版 | 文本排版增强（自动换行宽度、CJK 断行、字体回退、粗体测量） | 中 | M | 待处理 |
 | [E-16](#e-16-导出与集成) | 集成 | 导出与集成：字体内嵌、PDF、尺寸缩放策略、与现有图表的 `MultiChart` 排版 | 中 | M | 待处理 |
 | [E-17](#e-17-动画) | 视觉 | 动画（复用主库的动画能力） | 低 | M | 待处理 |
-| [E-18](#e-18-手绘风格lookhanddrawn) | 视觉 | 手绘风格 `look: handDrawn` | 低 | L | 待处理 |
+| [E-18](#e-18-手绘风格lookhanddrawn) | 视觉 | 手绘风格 `look: handDrawn` | 低 | L | 已完成 |
 | [E-19](#e-19-兼容性测试基建) | 质量 | 兼容性测试基建（对照官方 mermaid 用例集、模糊测试、性能基准） | 高 | M | 待处理 |
 
 ---
@@ -748,6 +748,8 @@ warning: unused import: `Error`
 2. 在 `MermaidPalette` 构建完成后按变量覆盖；未指定的变量按 Mermaid `base` 主题的派生规则计算（例如 `primaryBorderColor` 由 `primaryColor` 加深得到），保证只设置 `primaryColor` 时整体配色依然协调。
 3. Rust API 同步提供 `MermaidChart::theme_variables(HashMap<String, String>)`，JSON 入参支持 `theme_variables` 字段，并更新 [schema.rs](../src/charts/schema.rs) 中的 `MERMAID_FIELDS`。
 4. 识别 `theme: base`、`default`、`neutral`、`dark`、`forest`，映射到最接近的 charts-rs 主题（目前已部分映射），`base` 时以 `themeVariables` 为准。
+
+> 已排入 [roadmap.md](./roadmap.md#r-17-mermaid-themevariables-自定义主题变量) R-17（v2.6）。
 
 ---
 
@@ -800,6 +802,9 @@ warning: unused import: `Error`
 3. 每个代码块独立报错，错误中带上 Markdown 文件中的绝对行号；可以选择"保留原代码块并插入错误注释"，而不是中断整个渲染。
 4. 不需要引入 Markdown 解析依赖：只处理围栏代码块，用一个简单的行状态机即可。
 
+> 已排入 [roadmap.md](./roadmap.md#r-09-markdown-文档批量渲染) R-09（v2.5）。
+> 已由 R-09 实现：`render_markdown` 与 `charts-rs -i doc.md -o out/`（内联 SVG / 哈希命名外置图片、逐块报错带绝对行号）。
+
 ---
 
 ### E-07 命令行工具（`mmdc` 替代）
@@ -812,6 +817,9 @@ warning: unused import: `Error`
 3. `-i README.md -o out/` 时走 E-06 的 Markdown 批量模式。
 4. 支持 `--watch`（可选）和 `--check`（只校验语法，用于 CI 和 pre-commit hook）。
 5. 发布预编译二进制，可选提供 Homebrew 公式和 Docker 镜像。
+
+> 已排入 [roadmap.md](./roadmap.md#r-08-cli-命令行工具mmdc-替代--json-出图) R-08（v2.5，同时支持 JSON 图表）。
+> 已由 R-08 实现：`charts-rs` 命令行（`cargo install charts-rs --features cli`）；`--watch`、预编译二进制 / Homebrew / Docker 暂未包含。
 
 ---
 
@@ -831,19 +839,21 @@ warning: unused import: `Error`
 
 | 图表 | 关键字 | 使用频率 | 实现思路 | 工作量 |
 |---|---|---|---|---|
-| Timeline | `timeline` | 高 | 横向时间轴 + section 着色 + 每个时间点下纵向堆叠事件卡片；纯定制绘制，不需要通用布局 | M |
+| Timeline | `timeline` | 高 | 横向时间轴 + section 着色 + 每个时间点下纵向堆叠事件卡片；纯定制绘制，不需要通用布局（`timeline` 已由 R-04 实现） | M |
 | User Journey | `journey` | 中 | 横向任务列 + 1–5 分的表情 / 分数纵向定位 + 参与者色点 + section 分段 | M |
-| Git Graph | `gitGraph` | 高 | 分支泳道 + commit 圆点 + merge / cherry-pick 曲线 + tag 标签；按时间顺序线性布局，不需要通用图布局 | M–L |
-| Block Diagram | `block-beta` | 中 | `columns N` 网格布局 + 跨列块 + 嵌套块 + 箭头连线；网格布局比 Sugiyama 简单 | M |
-| Packet | `packet-beta` | 低 | 按位宽排布的定宽网格（每行 32 bit），纯计算布局 | S |
-| Kanban | `kanban` | 中 | 列 + 卡片 + 元数据（assigned、ticket、priority）；纯网格布局 | S–M |
+| Git Graph | `gitGraph` | 高 | 分支泳道 + commit 圆点 + merge / cherry-pick 曲线 + tag 标签；按时间顺序线性布局，不需要通用图布局（`gitGraph` 已由 R-07 实现） | M–L |
+| Block Diagram | `block-beta` | 中 | `columns N` 网格布局 + 跨列块 + 嵌套块 + 箭头连线；网格布局比 Sugiyama 简单（`block-beta` 已由 R-14 实现） | M |
+| Packet | `packet-beta` | 低 | 按位宽排布的定宽网格（每行 32 bit），纯计算布局（`packet-beta` 已由 R-06 实现） | S |
+| Kanban | `kanban` | 中 | 列 + 卡片 + 元数据（assigned、ticket、priority）；纯网格布局（`kanban` 已由 R-05 实现） | S–M |
 | Requirement | `requirementDiagram` | 低 | 带固定字段的卡片节点 + 关系边，复用 Sugiyama 和 class 的绘制方式 | M |
-| Architecture | `architecture-beta` | 中 | 分组 + 服务图标 + 指定方向的边（`L` / `R` / `T` / `B`）；需要基于约束的布局，并且依赖图标 | L |
+| Architecture | `architecture-beta` | 中 | 分组 + 服务图标 + 指定方向的边（`L` / `R` / `T` / `B`）；需要基于约束的布局，并且依赖图标（`architecture-beta` 已由 R-15 实现） | L |
 | C4 | `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment` | 中 | 固定样式的 Person / System / Container 卡片 + 边界框 + 关系；可以复用 flowchart 的子图布局 | L |
 | Radar / Treemap | — | — | 已支持 | — |
 | ZenUML | `zenuml` | 低 | 语法完全不同，建议不支持 | — |
 
 建议优先实现 **timeline、gitGraph、kanban、packet**：它们使用频率高或实现成本低，而且大多不依赖通用图布局，能快速提升覆盖率。
+
+> 版本排期见 [roadmap.md](./roadmap.md)：R-04–R-07（v2.5）、R-14–R-15（v2.6）；journey / C4 / requirement 在待定池。
 
 ---
 
@@ -904,7 +914,7 @@ warning: unused import: `Error`
 
 ### E-14 布局质量提升
 
-在 M-05 / M-06 / M-08 的基础上，进一步提升 [layout/sugiyama.rs](../src/charts/mermaid/layout/sugiyama.rs) 的整体质量：
+在 M-05 / M-06 / M-08 的基础上，[layout/sugiyama.rs](../src/charts/layout/sugiyama.rs) 已下沉为共享布局层并完成整体质量提升：
 
 1. **交叉最小化**：确认 barycenter / median 的迭代次数，加入 transpose（相邻交换）启发式；对规模较小的层可以穷举。
 2. **坐标分配**：采用 Brandes-Köpf 算法（dagre 的做法），让长边尽量保持竖直、节点对齐更整齐，减少目前偶尔出现的"拐来拐去"的长边。
@@ -950,6 +960,8 @@ warning: unused import: `Error`
 ### E-18 手绘风格（`look: handDrawn`）
 
 Mermaid v11 支持 `look: handDrawn`（基于 rough.js）。可以用纯 Rust 实现简化版：直线拆成带随机扰动的两段贝塞尔曲线，矩形用 4 段扰动线绘制，填充使用 hachure 斜线图案。随机数使用固定种子（基于源码哈希），保证输出确定。属于锦上添花的功能，优先级低。
+
+> 已排入 [roadmap.md](./roadmap.md#r-16-手绘风格-sketch-模式) R-16（v2.6，范围收窄）。
 
 ---
 

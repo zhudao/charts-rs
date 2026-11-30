@@ -1,6 +1,6 @@
 # charts-rs
 
-> Pure-Rust, zero-browser charting and Mermaid diagram library: render 28 chart types plus `MultiChart` composition (29 default type names, 30 with `mermaid`) and 13 Mermaid diagram types to SVG — and optionally PNG, JPEG, WebP, or AVIF — from typed Rust APIs or validated JSON documents.
+> Pure-Rust, zero-browser charting, Mermaid, and Graphviz DOT diagram library: render 31 chart types plus `MultiChart` composition (32 default type names, 33 with `mermaid`, 34 with `mermaid` + `dot`), 19 Mermaid diagram types, and Graphviz DOT (`digraph` / `graph`) to SVG — and optionally PNG, JPEG, WebP, or AVIF — from typed Rust APIs or validated JSON documents.
 
 `charts-rs` (`#![forbid(unsafe_code)]`, Rust 1.88+, edition 2024) has no headless browser or Node.js dependency. Core SVG rendering is fast (tens of microseconds per chart) and ships with 10 built-in themes, custom font loading (TTF/OTF/TTC, including CJK), strict JSON schema validation with typo suggestions and structured multi-issue reporting, resource bounds (`RenderLimits`), named GeoJSON map registration, and machine-readable discovery/schema APIs designed for MCP servers and LLM tool calling.
 
@@ -8,20 +8,21 @@
 
 ```toml
 [dependencies]
-# Core pure-Rust SVG rendering (28 chart types + MultiChart, minimal deps)
+# Core pure-Rust SVG rendering (31 chart types + MultiChart, minimal deps)
 charts-rs = "2"
 
-# Add pure-Rust Mermaid rendering (13 diagram types, zero extra dependencies)
+# Add pure-Rust Mermaid rendering (19 diagram types, zero extra dependencies)
 charts-rs = { version = "2", features = ["mermaid"] }
 
 # Add per-format raster export (uses resvg + image; pick only what you need)
 charts-rs = { version = "2", features = ["mermaid", "png"] }
 ```
 
-- `default` (none): 28 core chart types + `multi` composition (29 type names), pure SVG output, JSON validation, Draft 2020-12 JSON Schema (`Essential` / `Full`), & unified dispatch APIs.
-- `mermaid`: Pure-Rust Mermaid parser & SVG renderer (13 canonical diagram types + 7 aliases, zero extra dependencies).
+- `default` (none): 31 core chart types + `multi` composition (32 type names), pure SVG output, JSON validation, Draft 2020-12 JSON Schema (`Essential` / `Full`), & unified dispatch APIs.
+- `mermaid`: Pure-Rust Mermaid parser & SVG renderer (19 canonical diagram types + 10 aliases, zero extra dependencies).
 - `png`, `jpeg`, `webp`, `avif`: Per-format raster encoders (`svg_to_png`, `svg_to_jpeg`, `svg_to_webp`, `svg_to_avif`); `avif` pulls in `rav1e`.
 - `image-encoder`: Umbrella feature enabling `png`, `jpeg`, `webp`, and `avif`.
+- `cli`: Enables `mermaid` + `image-encoder` to build the `charts-rs` CLI binary (`cargo install charts-rs --features cli`) for rendering `.mmd`, JSON, and Markdown documents (or validating with `--check`).
 
 ## Quickstart
 
@@ -45,11 +46,14 @@ use charts_rs::{
     ChartInfo, RenderLimits, SchemaLevel, chart_catalog, chart_example,
     chart_json_schema, chart_json_schema_with, get_font_families, list_chart_types,
     list_geo_json, list_themes, register_geo_json, render_chart_from_json,
-    render_chart_from_value_with_limits, validate_chart_json,
+    render_chart_from_value_with_limits, render_markdown, validate_chart_json,
     validate_chart_json_with_limits,
 };
 
-let types: &'static [&'static str] = list_chart_types(); // 29 default, 30 with `mermaid`
+// Also available: MarkdownOptions, MarkdownMode, MarkdownOutput, MarkdownImage, MarkdownIssue
+// render_markdown(&md, &MarkdownOptions::default()) rewrites `mermaid`/`charts-rs`/`chart` fenced blocks.
+
+let types: &'static [&'static str] = list_chart_types(); // 32 default, 33 with `mermaid`
 let catalog: Vec<ChartInfo> = chart_catalog();          // name, title, description, example
 let themes: &'static [&'static str] = list_themes();     // 10 built-in themes
 let fonts: Vec<String> = get_font_families()?;           // loaded font families
@@ -91,33 +95,51 @@ chart.allow_links = false;                       // disable <a> links for untrus
 let safe_svg = chart.svg()?;
 ```
 
+### Graphviz DOT API (`features = ["dot"]`)
+
+```rust
+use charts_rs::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
+
+let dot_src = "digraph { rankdir=LR; Client -> Gateway -> Database; }";
+dot_validate(dot_src)?;                          // line-numbered Error::Dot on invalid input
+let svg = dot_to_svg(dot_src)?;                  // default theme, auto-sized SVG
+let dark_svg = dot_to_svg_with_theme(dot_src, "dark")?;
+
+let mut dot = DotChart::new(dot_src);
+dot.allow_links = true;                          // opt in to safe <a> URL/href hyperlinks (default: false)
+let linked_svg = dot.svg()?;
+```
+
 ## Chart Selection Guide
 
 | Data shape / intent | Chart type(s) | Primary data key(s) |
 |---|---|---|
 | Category comparison (vertical / horizontal) | `bar`, `horizontal_bar` | `x_axis_data`, `series_list` |
-| Trend / time series / area / step / band | `line` | `x_axis_data` or `x_axis_values`, `series_list` |
+| Trend / time series / area / step / band / slope chart | `line` | `x_axis_data` or `x_axis_values`, `series_list` (`end_label: "both"` for slope charts) |
 | Part-to-whole / rings / Nightingale rose | `pie` | `series_list` |
 | Conversion / stage drop-off | `funnel` | `series_list` |
 | Correlation / bubble / regression / density | `scatter` | `series_list` (flat `[x,y,...]`) |
-| Distribution / quartiles | `histogram`, `box_plot` | `series_list` / `x_axis_data` + `box_series` |
+| Distribution / quartiles | `histogram`, `box_plot` | `series_list` / `x_axis_data` + `box_series` or `violin_series` (`box_style: "violin"`) |
 | Bridge / cumulative +/- steps | `waterfall` | `x_axis_data`, `data` |
 | Financial OHLC | `candlestick` | `x_axis_data`, `series_list` (4 per category) |
-| KPI single value / target vs ranges | `gauge`, `bullet` | `series_list` / `bullets` |
+| KPI single value / cards / targets | `stat`, `gauge`, `bullet` | `items` / `series_list` / `bullets` |
 | Multi-metric comparison / radial bars | `radar`, `polar_bar` | `indicators` / `x_axis_data`, `series_list` |
 | 2D matrix / daily calendar activity | `heatmap`, `calendar` | `x_axis_data` + `y_axis_data` + `series.data` / `data` |
 | Hierarchy | `treemap`, `sunburst`, `tree` | `series_data` (recursive) |
 | Directed flow / circular flow / network | `sankey`, `chord`, `graph` | `nodes`, `links` |
 | Multi-dimensional / stream over time | `parallel`, `theme_river` | `x_axis_data`, `series_list` |
 | Project timeline / tasks | `gantt` | `tasks` |
-| Geographic choropleth / origin-destination flows | `map`, `lines` | `geo_json` (object or map name), `data` / `lines` |
+| Roadmap / milestones / incident timeline | `timeline` | `periods` |
+| Geographic choropleth / scatter / bubble / flows | `map`, `lines` | `geo_json` (object or map name), `data`, `points` / `lines` |
 | Tabular data + inline sparklines | `table` | `data` (2D cell array) |
+| Keyword frequency / tag cloud | `word_cloud` | `words` (`{name, value}`) |
 | Stacked / aligned composite dashboard | `multi` | `child_charts` |
 | Flowcharts, sequence, ER, class, state, mindmap, etc. | `mermaid` | `source` |
+| Graphviz DOT directed (`digraph`) & undirected (`graph`) | `dot` | `source` |
 
 ## Minimal JSON Examples
 
-All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and render directly:
+All 34 examples below match `docs/json.md`, pass `validate_chart_json`, and render directly:
 
 - `bar`: `{"title_text":"Visits","radius":3,"x_axis_data":["Mon","Tue","Wed"],"series_list":[{"name":"Email","data":[120,132,101],"label_show":true},{"name":"Search","data":[220,182,191],"category":"line"}]}`
 - `box_plot`: `{"x_axis_data":["Mon","Tue"],"box_series":[{"name":"Latency","data":[[655,850,940,980,1175],[672,800,845,885,1012]]}]}`
@@ -125,6 +147,7 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 - `calendar`: `{"start_date":"2024-01-01","end_date":"2024-03-31","data":[["2024-01-05",3],["2024-02-10",7],["2024-03-21",5]]}`
 - `candlestick`: `{"x_axis_data":["2024-10-24","2024-10-25","2024-10-28"],"series_list":[{"name":"MA5","data":[20,34,10,38,40,35,30,50,31,38,33,44]}]}`
 - `chord`: `{"link_gradient":true,"links":[{"source":"Asia","target":"Europe","value":60},{"source":"Asia","target":"Americas","value":45},{"source":"Europe","target":"Americas","value":50}]}`
+- `dot`: `{"title_text":"Request Flow","source":"digraph {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fillcolor=\"#eef2ff\"];\n  Client -> Gateway [label=\"HTTPS\"];\n  Gateway -> Database [label=\"SQL\"];\n}"}`
 - `funnel`: `{"series_label_position":"inside","series_list":[{"name":"Show","data":[100]},{"name":"Click","data":[80]},{"name":"Order","data":[20]}]}`
 - `gantt`: `{"now":"2024-03-19","tasks":[{"name":"Research","category":"Plan","start":"2024-03-04","end":"2024-03-08","progress":1},{"name":"Design","category":"Build","start":"2024-03-07","end":"2024-03-22","progress":0.6},{"name":"Sign-off","category":"Build","start":"2024-03-22"},{"name":"Launch","category":"Plan","start":"2024-03-25","end":"2024-03-29"}]}`
 - `gauge`: `{"min":0,"max":100,"value_formatter":"{c}%","series_list":[{"name":"CPU","data":[72]}]}`
@@ -143,18 +166,21 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 - `radar`: `{"indicators":[{"name":"Sales","max":6500},{"name":"Marketing","max":16000},{"name":"Support","max":30000}],"series_list":[{"name":"Budget","data":[4200,3000,20000]},{"name":"Spending","data":[5000,14000,28000]}]}`
 - `sankey`: `{"link_gradient":true,"links":[{"source":"Coal","target":"Electricity","value":25},{"source":"Gas","target":"Electricity","value":15},{"source":"Electricity","target":"Homes","value":30},{"source":"Electricity","target":"Industry","value":10}]}`
 - `scatter`: `{"series_symbol_sizes":[6,6],"series_list":[{"name":"Female","data":[161.2,51.6,167.5,59,159.5,49.2]},{"name":"Male","data":[174,65.6,175.3,71.8,193.5,80.7]}]}`
+- `stat`: `{"items":[{"label":"Orders","value":3204,"delta":12.5,"sparkline":[3,4,3.5,5,6]},{"label":"Latency","value":182,"unit":"ms","delta":-8.1}]}`
 - `sunburst`: `{"inner_radius":30,"series_data":[{"name":"Grandpa","children":[{"name":"Uncle Leo","value":15},{"name":"Father","children":[{"name":"Me","value":5},{"name":"Brother","value":1}]}]}]}`
 - `table`: `{"title_text":"NASDAQ","data":[["Name","Price","Change"],["Datadog Inc","97.32","-7.49%"],["Hashicorp Inc","28.66","-9.25%"]],"text_aligns":["left","center","right"],"body_font_weight":"bold","cell_styles":[{"indexes":[1,2],"font_color":"#fff","background_color":"#2d7c2b"}]}`
 - `theme_river`: `{"x_axis_data":["Jan","Feb","Mar","Apr"],"series_list":[{"name":"News","data":[10,25,18,30]},{"name":"Sport","data":[15,12,22,16]}]}`
+- `timeline`: `{"periods":[{"label":"2024 Q1","events":["Beta"]},{"label":"2024 Q2","events":["GA","1k users"]}]}`
 - `tree`: `{"orient":"TB","series_data":[{"name":"root","children":[{"name":"a","children":[{"name":"a1"},{"name":"a2"}]},{"name":"b"}]}]}`
 - `treemap`: `{"series_data":[{"name":"Docs","children":[{"name":"Guides","value":6},{"name":"API","value":4}]},{"name":"Media","value":5}]}`
 - `waterfall`: `{"x_axis_data":["Revenue","Cost","Tax","Profit"],"data":[[900,false],[-345,false],[-108,false],[0,true]]}`
+- `word_cloud`: `{"rotation_angles":[0,0,-90],"words":[{"name":"Rust","value":95},{"name":"SVG","value":76},{"name":"Mermaid","value":64},{"name":"Schema","value":52},{"name":"Themes","value":41}]}`
 
 ## Error Format & Self-Correction Loop
 
-- `Error::code(&self)` returns a stable category string: `"params"`, `"json"`, `"font_not_found"`, `"parse_font"`, `"mermaid"` (`mermaid` feature), and `"image_size"` / `"image_raw"` / `"svg_parse"` / `"image_encode"` (`raster` feature).
+- `Error::code(&self)` returns a stable category string: `"params"`, `"json"`, `"font_not_found"`, `"parse_font"`, `"mermaid"` (`mermaid` feature), `"dot"` (`dot` feature), and `"image_size"` / `"image_raw"` / `"svg_parse"` / `"image_encode"` (`raster` feature).
 - `validate_chart_json` / `validate_chart_json_with_limits` collect up to 50 `ValidationIssue` entries in one pass (`serde::Serialize`):
-  - `code`: `"unknown_field"` | `"invalid_type"` | `"invalid_enum"` | `"out_of_range"` | `"invalid_color"` | `"unknown_theme"` | `"unknown_map"` | `"missing_required"` | `"limit_exceeded"` | `"mermaid_syntax"`
+  - `code`: `"unknown_field"` | `"invalid_type"` | `"invalid_enum"` | `"out_of_range"` | `"invalid_color"` | `"unknown_theme"` | `"unknown_map"` | `"missing_required"` | `"limit_exceeded"` | `"mermaid_syntax"` | `"dot_syntax"`
   - `path`: dotted/indexed path (e.g. `"series_list[0].lable_show"`, `"child_charts[1].width"`, or `""` for root)
   - `message`: human-readable message (identical to `Error::Params`)
   - `expected` (optional): allowed values, type, or bound
@@ -165,7 +191,7 @@ All 30 examples below match `docs/json.md`, pass `validate_chart_json`, and rend
 ## Server Deployment & Output Formats
 
 - **Output format (`svg` vs `png`)**: many MCP clients cannot display raw SVG inline. Expose `format?: "svg" | "png"` (default `"png"` when the `png` feature is enabled), rasterize via `svg_to_png(&svg)`, and return PNG as MCP `image` content (base64) or SVG as `text` / resource.
-- **Resource bounds**: always render untrusted requests via `render_chart_from_value_with_limits` / `render_chart_from_json_with_limits` with `RenderLimits` (defaults: `max_json_bytes: 1 MiB`, `max_canvas_side: 8192`, `max_data_points: 100_000`, `max_mermaid_source: 64 KiB`).
+- **Resource bounds**: always render untrusted requests via `render_chart_from_value_with_limits` / `render_chart_from_json_with_limits` with `RenderLimits` (defaults: `max_json_bytes: 1 MiB`, `max_canvas_side: 8192`, `max_data_points: 100_000`, `max_mermaid_source: 64 KiB`, `max_dot_source: 64 KiB`).
 - **Fonts & CJK**: unregistered `font_family` names are NOT rejected — they remain in the SVG while text width measurement silently falls back to `"Roboto"`. Load CJK fonts at server startup with `add_fonts(&[...])`, expose `get_font_families()` via `charts://fonts`, and optionally patch `properties.font_family.enum` in returned schemas.
 - **Named GeoJSON maps**: preload maps once at startup with `register_geo_json(name, geojson)` so models pass `"geo_json": "<name>"` instead of giant polygons (China province/city GeoJSON files live under `asset/geo/china/` in the repository, excluded from the published crate).
 - **Async HTTP isolation**: chart rendering and PNG rasterization are synchronous CPU tasks; run them inside `tokio::task::spawn_blocking` with a request timeout, and set `allow_links = false` on untrusted Mermaid diagrams.
@@ -185,13 +211,13 @@ Recommended MCP **Resources**: `charts://themes` (`list_themes()`), `charts://fo
 
 ## Chart Types & Themes
 
-### 30 Type Names (`list_chart_types()`)
+### 34 Type Names (`list_chart_types()`)
 
 - Cartesian & statistical: `bar`, `horizontal_bar`, `line`, `scatter`, `candlestick`, `histogram`, `box_plot`, `waterfall`, `theme_river`, `parallel`.
 - Part-to-whole & radial: `pie`, `polar_bar`, `radar`, `funnel`, `gauge`, `bullet`, `sunburst`, `treemap`.
-- Relational, hierarchy & matrix: `sankey`, `chord`, `graph`, `tree`, `heatmap`, `calendar`, `gantt`, `table`.
+- Relational, hierarchy & matrix: `sankey`, `chord`, `graph`, `tree`, `heatmap`, `calendar`, `gantt`, `table`, `stat`, `timeline`, `word_cloud`.
 - Geospatial & flow: `map` (GeoJSON choropleth), `lines` (origin-destination flows, optional GeoJSON underlay).
-- Composition & diagrams: `multi` (`MultiChart`, stacks or positions multiple `child_charts` with optional `align_plots`), `mermaid` (requires `mermaid` feature).
+- Composition & diagrams: `multi` (`MultiChart`, stacks or positions multiple `child_charts` with optional `align_plots`), `mermaid` (requires `mermaid` feature), `dot` (requires `dot` feature).
 
 ### 10 Built-in Themes (`list_themes()`)
 
@@ -199,14 +225,14 @@ Recommended MCP **Resources**: `charts://themes` (`list_themes()`), `charts://fo
 
 ## Mermaid Specification (`features = ["mermaid"]`)
 
-### 13 Canonical Diagrams (`supported_diagrams`) & 7 Aliases (`diagram_aliases`)
+### 19 Canonical Diagrams (`supported_diagrams`) & 10 Aliases (`diagram_aliases`)
 
-- Canonical (`supported_diagrams`): `flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`.
-- Aliases (`diagram_aliases`): `graph` -> `flowchart`, `stateDiagram` -> `stateDiagram-v2`, `classDiagram-v2` -> `classDiagram`, `sankey` -> `sankey-beta`, `xychart` -> `xychart-beta`, `radar` -> `radar-beta`, `treemap` -> `treemap-beta`.
+- Canonical (`supported_diagrams`): `flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta`, `treemap-beta`, `timeline`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`.
+- Aliases (`diagram_aliases`): `graph` -> `flowchart`, `stateDiagram` -> `stateDiagram-v2`, `classDiagram-v2` -> `classDiagram`, `sankey` -> `sankey-beta`, `xychart` -> `xychart-beta`, `radar` -> `radar-beta`, `treemap` -> `treemap-beta`, `packet` -> `packet-beta`, `block` -> `block-beta`, `architecture` -> `architecture-beta`.
 
 ### Explicitly Unsupported Diagrams (`unsupported_diagrams`)
 
-Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, `journey`, `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment`, `architecture-beta`, `kanban`, `packet-beta`, `block-beta`, `requirementDiagram`, `zenuml`.
+Do not generate these — they return `Error::Mermaid`: `journey`, `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment`, `requirementDiagram`, `zenuml`.
 
 ### Flowchart v11 `@{ shape, label }` Names (`v11_shapes`)
 
@@ -214,12 +240,12 @@ Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, 
 
 ### Supported Frontmatter / `%%{init}%%` Keys (`init_config_keys`)
 
-`theme` (`dark`, `forest`, `default`/`base`/`neutral`), `fontFamily`, `fontSize`, `flowchart.curve` (`step`/orthogonal default, `basis`/`smooth`, `linear`), `flowchart.nodeSpacing`, `flowchart.rankSpacing`, `sequence.mirrorActors`, `sequence.showSequenceNumbers`, `xyChart.showLegend`.
+`theme` (`dark`, `forest`, `default`/`base`/`neutral`), `themeVariables`, `fontFamily`, `fontSize`, `flowchart.curve` (`step`/orthogonal default, `basis`/`smooth`, `linear`), `flowchart.nodeSpacing`, `flowchart.rankSpacing`, `sequence.mirrorActors`, `sequence.showSequenceNumbers`, `xyChart.showLegend`, `look` (`classic`/`handDrawn`), `handDrawnSeed`.
 
 ### Key Mermaid Features & Limitations
 
-- Supported: default orthogonal rounded edge routing with side ports (`flowchart`, `stateDiagram-v2`, `classDiagram`, `erDiagram`); per-subgraph `direction` (when isolated from outer node edges); `accTitle` / `accDescr` SVG `<title>`/`<desc>` + ARIA attributes; `click` links with protocol allowlist (`http://`, `https://`, `mailto:`, relative; disable via `allow_links: false`); multiline Markdown strings (`` "`...`" ``); nested subgraphs, `classDef`/`class`/`style`; sequence `create`/`destroy`, `box`, `autonumber`; gantt `excludes`/`includes`/`vert`.
-- Limitations: subgraph-level `direction` inside flowcharts is ignored when an edge directly connects an inner node to the outside (matching Mermaid); `themeVariables` color overrides are not supported (only `fontFamily` and `fontSize`); no HTML `<foreignObject>` (HTML tags stripped to plain SVG text); Font Awesome icons (`fa:fa-*`) are stripped; JS `click` callbacks are ignored; rough/hand-drawn look mode is not supported.
+- Supported: default orthogonal rounded edge routing with side ports (`flowchart`, `stateDiagram-v2`, `classDiagram`, `erDiagram`); per-subgraph `direction` (when isolated from outer node edges); `themeVariables` color & palette customization (with `theme: base` auto-derivation and JSON `"theme_variables"` overrides); `accTitle` / `accDescr` SVG `<title>`/`<desc>` + ARIA attributes; `click` links with protocol allowlist (`http://`, `https://`, `mailto:`, relative; disable via `allow_links: false`); multiline Markdown strings (`` "`...`" ``); nested subgraphs, `classDef`/`class`/`style`; sequence `create`/`destroy`, `box`, `autonumber`; gantt `excludes`/`includes`/`vert`; hand-drawn sketch look mode (`look: handDrawn`, `handDrawnSeed`, or JSON `"sketch"` on any chart).
+- Limitations: subgraph-level `direction` inside flowcharts is ignored when an edge directly connects an inner node to the outside (matching Mermaid); no HTML `<foreignObject>` (HTML tags stripped to plain SVG text); Font Awesome icons (`fa:fa-*`) are stripped; JS `click` callbacks are ignored; per-shape sketch hachure fills are not yet supported.
 
 ## Docs
 
@@ -230,7 +256,7 @@ Do not generate these — they return `Error::Mermaid`: `gitGraph`, `timeline`, 
 - [User Guide (Chinese)](./docs/guide-zh.md): 使用指南（中文）.
 - [JSON Reference](./docs/json.md): Complete key-by-key reference for every chart type, types, defaults, and examples.
 - [JSON Reference (Chinese)](./docs/json-zh.md): JSON 参数参考（中文）.
-- [Gallery](./docs/gallery.md): Visual catalog of all 28 chart types, `MultiChart`, and Mermaid diagrams.
+- [Gallery](./docs/gallery.md): Visual catalog of all 30 chart types, `MultiChart`, and Mermaid diagrams.
 - [Themes](./theme.md): Preview of all 10 built-in themes.
 - [Mermaid Architecture & Design](./docs/mermaid-design.md): Pure-Rust Mermaid engine architecture, layout engines, and adapter design.
 - [Mermaid Issues & Roadmap](./docs/mermaid-issues.md): Known Mermaid edge cases, resolved issues, and compatibility tracker.

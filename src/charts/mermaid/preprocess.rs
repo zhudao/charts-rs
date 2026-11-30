@@ -17,26 +17,7 @@
 use super::super::error::{Error, Result};
 use super::super::theme::{THEME_DARK, THEME_LIGHT, THEME_WALDEN};
 
-/// Layout direction for a flowchart diagram.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Direction {
-    TopBottom,
-    BottomTop,
-    LeftRight,
-    RightLeft,
-}
-
-impl Direction {
-    pub(crate) fn from_token(token: &str) -> Option<Self> {
-        match token.to_ascii_uppercase().as_str() {
-            "TB" | "TD" => Some(Self::TopBottom),
-            "BT" => Some(Self::BottomTop),
-            "LR" => Some(Self::LeftRight),
-            "RL" => Some(Self::RightLeft),
-            _ => None,
-        }
-    }
-}
+pub(crate) use super::super::layout::LayoutDirection as Direction;
 
 /// Detected Mermaid diagram type and header metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +37,12 @@ pub(crate) enum DiagramKind {
     },
     Gantt,
     Sankey,
+    Timeline,
+    Packet,
+    Kanban,
+    GitGraph,
+    Block,
+    Architecture,
     XyChart {
         horizontal: bool,
     },
@@ -105,6 +92,10 @@ pub(crate) struct MermaidInitConfig {
     pub(crate) sequence_mirror_actors: Option<bool>,
     pub(crate) sequence_show_numbers: Option<bool>,
     pub(crate) xychart_show_legend: Option<bool>,
+    pub(crate) look: Option<String>,
+    pub(crate) hand_drawn_seed: Option<u64>,
+    pub(crate) theme_is_base: bool,
+    pub(crate) theme_variables: std::collections::BTreeMap<String, String>,
 }
 
 /// Result of preprocessing a raw Mermaid document.
@@ -254,6 +245,17 @@ fn apply_config_kv(section: Option<&str>, key: &str, raw_val: &str, cfg: &mut Me
                     cfg.font_size = Some(fs.clamp(6.0, 72.0));
                 }
             }
+            "look" => {
+                let cleaned = val.trim();
+                if !cleaned.is_empty() {
+                    cfg.look = Some(cleaned.to_string());
+                }
+            }
+            "handdrawnseed" => {
+                if let Ok(seed) = val.trim().parse::<u64>() {
+                    cfg.hand_drawn_seed = Some(seed);
+                }
+            }
             _ => {}
         },
         Some("flowchart") => match k.as_str() {
@@ -326,10 +328,25 @@ fn parse_directive(
     };
     let root = val.get("init").unwrap_or(&val);
 
-    if let Some(theme_name) = root.get("theme").and_then(|v| v.as_str())
-        && let Some(mapped) = map_mermaid_theme(theme_name)
-    {
-        *init_theme = Some(mapped);
+    if let Some(theme_name) = root.get("theme").and_then(|v| v.as_str()) {
+        init_config.theme_is_base = theme_name.trim().eq_ignore_ascii_case("base");
+        if let Some(mapped) = map_mermaid_theme(theme_name) {
+            *init_theme = Some(mapped);
+        }
+    }
+
+    if let Some(tv) = root.get("themeVariables").and_then(|v| v.as_object()) {
+        for (k, v) in tv {
+            let val = match v {
+                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !val.is_empty() {
+                init_config.theme_variables.insert(k.clone(), val);
+            }
+        }
     }
 
     if let Some(ff) = root
@@ -349,6 +366,17 @@ fn parse_directive(
         .and_then(json_f32)
     {
         init_config.font_size = Some(fs.clamp(6.0, 72.0));
+    }
+    if let Some(look) = root.get("look").and_then(|v| v.as_str())
+        && !look.trim().is_empty()
+    {
+        init_config.look = Some(look.trim().to_string());
+    }
+    if let Some(seed) = root.get("handDrawnSeed").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64))
+    }) {
+        init_config.hand_drawn_seed = Some(seed);
     }
 
     if let Some(fc) = root.get("flowchart").and_then(|v| v.as_object()) {
@@ -489,6 +517,11 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
                         fm_title = Some(unquote_yaml(val));
                     } else if key.eq_ignore_ascii_case("config") && val.is_empty() {
                         in_config = true;
+                    } else if (key.eq_ignore_ascii_case("look")
+                        || key.eq_ignore_ascii_case("handdrawnseed"))
+                        && !val.is_empty()
+                    {
+                        apply_config_kv(None, key, val, &mut init_config);
                     }
                 }
             } else if in_config {
@@ -503,9 +536,19 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
                     if val.is_empty() {
                         sub_section = Some((key.to_ascii_lowercase(), indent));
                     } else if let Some((sec_name, _)) = &sub_section {
+                        if sec_name == "themevariables" {
+                            let cleaned = unquote_yaml(val);
+                            if !cleaned.is_empty() {
+                                init_config
+                                    .theme_variables
+                                    .insert(key.trim().to_string(), cleaned);
+                            }
+                        }
                         apply_config_kv(Some(sec_name.as_str()), key, val, &mut init_config);
                     } else if key.eq_ignore_ascii_case("theme") {
-                        if let Some(mapped) = map_mermaid_theme(&unquote_yaml(val)) {
+                        let cleaned = unquote_yaml(val);
+                        init_config.theme_is_base = cleaned.trim().eq_ignore_ascii_case("base");
+                        if let Some(mapped) = map_mermaid_theme(&cleaned) {
                             init_theme = Some(mapped);
                         }
                     } else {
@@ -726,6 +769,81 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
         }
         "gantt" => DiagramKind::Gantt,
         "sankey-beta" | "sankey" => DiagramKind::Sankey,
+        "timeline" => {
+            if let Some(tok) = parts.next()
+                && !tok.eq_ignore_ascii_case("lr")
+                && !tok.eq_ignore_ascii_case("td")
+            {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in timeline header"),
+                });
+            }
+            if let Some(extra) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{extra}` in timeline header"),
+                });
+            }
+            DiagramKind::Timeline
+        }
+        "packet-beta" | "packet" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in packet header"),
+                });
+            }
+            DiagramKind::Packet
+        }
+        "kanban" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in kanban header"),
+                });
+            }
+            DiagramKind::Kanban
+        }
+        "gitgraph" | "gitgraph:" => {
+            if let Some(tok) = parts.next() {
+                let dir = tok.trim_end_matches(':');
+                if !dir.eq_ignore_ascii_case("lr")
+                    && !dir.eq_ignore_ascii_case("tb")
+                    && !dir.eq_ignore_ascii_case("bt")
+                {
+                    return Err(Error::Mermaid {
+                        line: Some(first.line_no),
+                        message: format!("unexpected token `{tok}` in gitGraph header"),
+                    });
+                }
+                if let Some(extra) = parts.next() {
+                    return Err(Error::Mermaid {
+                        line: Some(first.line_no),
+                        message: format!("unexpected token `{extra}` in gitGraph header"),
+                    });
+                }
+            }
+            DiagramKind::GitGraph
+        }
+        "block-beta" | "block" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in block-beta header"),
+                });
+            }
+            DiagramKind::Block
+        }
+        "architecture-beta" | "architecture" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in architecture-beta header"),
+                });
+            }
+            DiagramKind::Architecture
+        }
         "xychart-beta" | "xychart" => {
             let horizontal = match parts.next() {
                 Some(tok) if tok.eq_ignore_ascii_case("horizontal") => true,
@@ -749,6 +867,19 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             });
         }
     };
+
+    if (init_theme.is_none() || init_config.theme_is_base)
+        && let Some((_, dm)) = init_config
+            .theme_variables
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("darkMode"))
+    {
+        if dm.trim().eq_ignore_ascii_case("true") {
+            init_theme = Some(THEME_DARK.to_string());
+        } else if dm.trim().eq_ignore_ascii_case("false") {
+            init_theme = Some(THEME_LIGHT.to_string());
+        }
+    }
 
     Ok(Preprocessed {
         kind,
@@ -876,6 +1007,12 @@ fn suggest_diagram_kind(keyword: &str) -> Option<&'static str> {
         "pie",
         "gantt",
         "sankey-beta",
+        "timeline",
+        "packet-beta",
+        "kanban",
+        "gitGraph",
+        "block-beta",
+        "architecture-beta",
         "xychart-beta",
     ];
     let lower = keyword.to_ascii_lowercase();
@@ -927,7 +1064,7 @@ flowchart LR; A --> B %% inline comment
 
     #[test]
     fn rejects_unsupported_diagram_with_line() {
-        let err = preprocess("\n\ngitGraph\n  commit").unwrap_err();
+        let err = preprocess("\n\njourney\n  title Trip").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("line 3"), "{msg}");
         assert!(msg.contains("unsupported"), "{msg}");
@@ -985,6 +1122,22 @@ flowchart LR; A --> B %% inline comment
         assert_eq!(
             DiagramKind::Treemap,
             preprocess("treemap\n  \"A\": 10").unwrap().kind
+        );
+        assert_eq!(
+            DiagramKind::Timeline,
+            preprocess("timeline\n  2024 : A").unwrap().kind
+        );
+        assert_eq!(
+            DiagramKind::Packet,
+            preprocess("packet-beta\n  0-7: \"A\"").unwrap().kind
+        );
+        assert_eq!(
+            DiagramKind::Kanban,
+            preprocess("kanban\n  Todo\n    [A]").unwrap().kind
+        );
+        assert_eq!(
+            DiagramKind::GitGraph,
+            preprocess("gitGraph\n  commit").unwrap().kind
         );
     }
 }

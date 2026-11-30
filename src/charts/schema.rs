@@ -19,6 +19,8 @@
 //! silently ignored, which used to leave the caller with a default-looking
 //! chart and no hint why.
 
+#[cfg(feature = "dot")]
+use super::DotChart;
 #[cfg(feature = "mermaid")]
 use super::MermaidChart;
 use super::color::Color;
@@ -28,8 +30,8 @@ use super::{
     BarChart, BoxPlotChart, BulletChart, CalendarChart, CandlestickChart, ChordChart, FunnelChart,
     GanttChart, GaugeChart, GraphChart, HeatmapChart, HistogramChart, HorizontalBarChart,
     LineChart, LinesChart, MapChart, MultiChart, ParallelChart, PieChart, PolarBarChart,
-    RadarChart, SankeyChart, ScatterChart, SunburstChart, TableChart, ThemeRiverChart, TreeChart,
-    TreemapChart, WaterfallChart,
+    RadarChart, SankeyChart, ScatterChart, StatChart, SunburstChart, TableChart, ThemeRiverChart,
+    TimelineChart, TreeChart, TreemapChart, WaterfallChart, WordCloudChart,
 };
 
 /// Largest accepted split / tick count. Each tick costs a grid line and a
@@ -101,6 +103,8 @@ pub(crate) enum Kind {
     /// An array of objects with the same fields as the enclosing object
     /// (tree children).
     SelfArray,
+    /// An object mapping keys to string, number, or boolean values.
+    ScalarMap,
 }
 
 /// One accepted key and the shape of its value.
@@ -228,6 +232,7 @@ pub(crate) static BASE_FIELDS: &[Field] = &[
     f("y", Kind::Number),
     f("margin", Kind::Margin),
     f("font_family", Kind::String),
+    f("background_color", Kind::Color),
     f("title_text", Kind::String),
     f("title_font_size", Kind::Number),
     f("title_font_color", Kind::Color),
@@ -301,6 +306,7 @@ pub(crate) static BASE_FIELDS: &[Field] = &[
     f("series_fill", Kind::Bool),
     f("series_fill_opacity", Kind::Number),
     f("animation", Kind::Object(ANIMATION_FIELDS)),
+    f("sketch", SKETCH_KIND),
     f("tooltip_show", Kind::Bool),
     f("tooltip_font_size", Kind::Number),
     f("tooltip_font_color", Kind::Color),
@@ -309,11 +315,19 @@ pub(crate) static BASE_FIELDS: &[Field] = &[
     f("series_list", Kind::ArrayOf(SERIES_FIELDS)),
 ];
 
+static SKETCH_FIELDS: &[Field] = &[
+    f("roughness", Kind::Number),
+    f("seed", Kind::Uint),
+    f("font_family", Kind::String),
+];
+static SKETCH_KIND: Kind = Kind::AnyOf(&[Kind::Bool, Kind::Object(SKETCH_FIELDS)]);
+
 // Per-chart fields, in addition to `BASE_FIELDS`.
 
 pub(crate) static BAR_FIELDS: &[Field] = &[
     f("radius", Kind::Number),
     f("series_label_position", Kind::Enum(&["top", "inside"])),
+    f("bar_style", Kind::Enum(&["bar", "lollipop", "dumbbell"])),
 ];
 
 static BOX_FIVE: Kind = Kind::Tuple(&[
@@ -328,7 +342,18 @@ static BOX_SERIES_FIELDS: &[Field] = &[
     f("index", Kind::Index),
     f("data", Kind::Items(&BOX_FIVE)),
 ];
-pub(crate) static BOX_PLOT_FIELDS: &[Field] = &[f("box_series", Kind::ArrayOf(BOX_SERIES_FIELDS))];
+static VIOLIN_SERIES_FIELDS: &[Field] = &[
+    f("name", Kind::String),
+    f("index", Kind::Index),
+    f("data", Kind::Items(&Kind::NumberArray)),
+];
+pub(crate) static BOX_PLOT_FIELDS: &[Field] = &[
+    f("box_series", Kind::ArrayOf(BOX_SERIES_FIELDS)),
+    f("violin_series", Kind::ArrayOf(VIOLIN_SERIES_FIELDS)),
+    f("box_style", Kind::Enum(&["box", "violin"])),
+    f("inner_box_show", Kind::Bool),
+    f("bandwidth", Kind::Size),
+];
 
 static DOW_LABEL: Kind = Kind::IntRange(0, 6);
 static CALENDAR_DATUM: Kind = Kind::Tuple(&[Kind::Date, Kind::Number]);
@@ -443,7 +468,15 @@ pub(crate) static HEATMAP_FIELDS: &[Field] = &[
     f("series", Kind::Object(HEATMAP_SERIES_FIELDS)),
 ];
 
+static POINT_2D: Kind = Kind::Tuple(&[Kind::Number, Kind::Number]);
 static MAP_DATUM: Kind = Kind::Tuple(&[Kind::String, Kind::Number]);
+static MAP_POINT_FIELDS: &[Field] = &[
+    f("name", Kind::String),
+    f("coord", POINT_2D),
+    f("value", Kind::Number),
+    f("color", Kind::Color),
+    f("category", Kind::String),
+];
 pub(crate) static MAP_FIELDS: &[Field] = &[
     f("geo_json", Kind::GeoJson),
     f("name_property", Kind::String),
@@ -461,6 +494,13 @@ pub(crate) static MAP_FIELDS: &[Field] = &[
     f("border_width", Kind::Number),
     f("label_show", Kind::Bool),
     f("visual_map_show", Kind::Bool),
+    f("points", Kind::ArrayOf(MAP_POINT_FIELDS)),
+    f("point_min_size", Kind::Number),
+    f("point_max_size", Kind::Number),
+    f("point_color", Kind::Color),
+    f("point_colors", Kind::ColorArray),
+    f("point_label_show", Kind::Bool),
+    f("point_label_formatter", Kind::String),
 ];
 
 static BULLET_ITEM_FIELDS: &[Field] = &[
@@ -480,8 +520,13 @@ pub(crate) static BULLET_FIELDS: &[Field] = &[
     f("label_show", Kind::Bool),
 ];
 
-static POINT_2D: Kind = Kind::Tuple(&[Kind::Number, Kind::Number]);
 static COORDS_PAIR: Kind = Kind::Tuple(&[POINT_2D, POINT_2D]);
+pub(crate) static LINE_FIELDS: &[Field] = &[
+    f("end_label", Kind::Enum(&["none", "end", "start", "both"])),
+    f("end_label_formatter", Kind::String),
+    f("end_label_avoid_overlap", Kind::Bool),
+];
+
 static FLOW_LINE_FIELDS: &[Field] = &[
     f("from", POINT_2D),
     f("to", POINT_2D),
@@ -507,8 +552,10 @@ pub(crate) static HISTOGRAM_FIELDS: &[Field] = &[
     f("bar_gap", Kind::Number),
 ];
 
-pub(crate) static HORIZONTAL_BAR_FIELDS: &[Field] =
-    &[f("series_label_position", Kind::Enum(POSITION))];
+pub(crate) static HORIZONTAL_BAR_FIELDS: &[Field] = &[
+    f("series_label_position", Kind::Enum(POSITION)),
+    f("bar_style", Kind::Enum(&["bar", "lollipop", "dumbbell"])),
+];
 
 pub(crate) static POLAR_BAR_FIELDS: &[Field] = &[
     f("category_axis", Kind::Enum(&["angle", "radius"])),
@@ -590,6 +637,52 @@ pub(crate) static SCATTER_FIELDS: &[Field] = &[
     f("regression_label_show", Kind::Bool),
 ];
 
+static STAT_ITEM_FIELDS: &[Field] = &[
+    f("label", Kind::String),
+    f("value", Kind::Number),
+    f("value_text", Kind::String),
+    f("unit", Kind::String),
+    f("delta", Kind::Number),
+    f("delta_label", Kind::String),
+    f("sparkline", Kind::NumberArray),
+    f("color", Kind::Color),
+];
+
+pub(crate) static STAT_FIELDS: &[Field] = &[
+    f("items", Kind::ArrayOf(STAT_ITEM_FIELDS)),
+    f("columns", Kind::Count),
+    f("gap", Kind::Number),
+    f("card_height", Kind::Number),
+    f("value_formatter", Kind::String),
+    f("delta_formatter", Kind::String),
+    f("up_color", Kind::Color),
+    f("down_color", Kind::Color),
+    f("card_background_color", Kind::Color),
+    f("card_border_color", Kind::Color),
+    f("card_radius", Kind::Number),
+    f("value_font_size", Kind::Number),
+    f("label_font_size", Kind::Number),
+    f("sparkline_type", Kind::Enum(&["line", "bar"])),
+];
+
+static TIMELINE_PERIOD_FIELDS: &[Field] = &[
+    f("label", Kind::String),
+    f("events", Kind::StringArray),
+    f("section", Kind::String),
+    f("color", Kind::Color),
+];
+
+pub(crate) static TIMELINE_FIELDS: &[Field] = &[
+    f("periods", Kind::ArrayOf(TIMELINE_PERIOD_FIELDS)),
+    f("period_gap", Kind::Number),
+    f("event_gap", Kind::Number),
+    f("period_height", Kind::Number),
+    f("period_font_size", Kind::Number),
+    f("event_font_size", Kind::Number),
+    f("event_max_lines", Kind::Count),
+    f("line_color", Kind::Color),
+];
+
 static TREE_NODE_FIELDS: &[Field] = &[
     f("name", Kind::String),
     f("value", Kind::Number),
@@ -665,6 +758,7 @@ pub(crate) static TABLE_FIELDS: &[Field] = &[
     f("cell_styles", Kind::ArrayOf(CELL_STYLE_FIELDS)),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("compact", Kind::Bool),
+    f("sketch", SKETCH_KIND),
 ];
 
 /// The Mermaid chart does not use `series_list` / axes from `ChartBase`, so
@@ -696,6 +790,41 @@ pub(crate) static MERMAID_FIELDS: &[Field] = &[
     f("sub_title_height", Kind::Number),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("compact", Kind::Bool),
+    f("sketch", SKETCH_KIND),
+    f("allow_links", Kind::Bool),
+    f("theme_variables", Kind::ScalarMap),
+];
+
+/// Graphviz DOT diagram fields; shares the same chart chrome / header /
+/// overlay keys as `MermaidChart` minus `theme_variables`.
+#[cfg_attr(not(feature = "dot"), allow(dead_code))]
+pub(crate) static DOT_FIELDS: &[Field] = &[
+    f("source", Kind::String),
+    f("theme", Kind::Theme),
+    f("width", Kind::Size),
+    f("height", Kind::Size),
+    f("x", Kind::Number),
+    f("y", Kind::Number),
+    f("margin", Kind::Margin),
+    f("font_family", Kind::String),
+    f("background_color", Kind::Color),
+    f("title_text", Kind::String),
+    f("title_font_size", Kind::Number),
+    f("title_font_color", Kind::Color),
+    f("title_font_weight", Kind::String),
+    f("title_margin", Kind::Margin),
+    f("title_align", Kind::Enum(ALIGN)),
+    f("title_height", Kind::Number),
+    f("sub_title_text", Kind::String),
+    f("sub_title_font_size", Kind::Number),
+    f("sub_title_font_color", Kind::Color),
+    f("sub_title_font_weight", Kind::String),
+    f("sub_title_margin", Kind::Margin),
+    f("sub_title_align", Kind::Enum(ALIGN)),
+    f("sub_title_height", Kind::Number),
+    f("texts", Kind::ArrayOf(TEXT_FIELDS)),
+    f("compact", Kind::Bool),
+    f("sketch", SKETCH_KIND),
     f("allow_links", Kind::Bool),
 ];
 
@@ -727,6 +856,22 @@ pub(crate) static WATERFALL_FIELDS: &[Field] = &[
     f("data", Kind::Items(&WATERFALL_DATUM)),
 ];
 
+static WORD_CLOUD_ITEM_FIELDS: &[Field] = &[
+    f("name", Kind::String),
+    f("value", Kind::Number),
+    f("color", Kind::Color),
+    f("category", Kind::String),
+];
+pub(crate) static WORD_CLOUD_FIELDS: &[Field] = &[
+    f("words", Kind::ArrayOf(WORD_CLOUD_ITEM_FIELDS)),
+    f("min_font_size", Kind::Number),
+    f("max_font_size", Kind::Number),
+    f("word_gap", Kind::Number),
+    f("rotation_angles", Kind::NumberArray),
+    f("seed", Kind::Uint),
+    f("font_weight", Kind::String),
+];
+
 pub(crate) static MULTI_FIELDS: &[Field] = &[
     f("theme", Kind::Theme),
     f("margin", Kind::Margin),
@@ -734,8 +879,13 @@ pub(crate) static MULTI_FIELDS: &[Field] = &[
     f("background_color", Kind::Color),
     f("child_charts", Kind::Array),
     f("compact", Kind::Bool),
+    f("sketch", SKETCH_KIND),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("align_plots", Kind::Bool),
+    f("columns", Kind::Count),
+    f("width", Kind::Number),
+    f("row_gap", Kind::Number),
+    f("column_gap", Kind::Number),
 ];
 
 /// Fields a multi chart child carries on top of its own chart's fields.
@@ -743,6 +893,8 @@ pub(crate) static CHILD_CHART_FIELDS: &[Field] = &[
     f("type", Kind::String),
     f("x", Kind::Number),
     f("y", Kind::Number),
+    f("col_span", Kind::Count),
+    f("row_span", Kind::Count),
 ];
 
 /// Keys that tools around the library put next to the chart options, such
@@ -756,7 +908,8 @@ static ENVELOPE_FIELDS: &[Field] = &[f("type", Kind::String), f("quality", Kind:
 pub struct ValidationIssue {
     /// Machine-readable issue category (`"unknown_field"`, `"invalid_type"`,
     /// `"invalid_enum"`, `"out_of_range"`, `"invalid_color"`,
-    /// `"unknown_theme"`, `"missing_required"`, `"mermaid_syntax"`, …).
+    /// `"unknown_theme"`, `"missing_required"`, `"mermaid_syntax"`,
+    /// `"dot_syntax"`, …).
     pub code: &'static str,
     /// Dotted/indexed field path (e.g. `"series_list[0].lable_show"`), or `""`
     /// for the root options object.
@@ -1255,6 +1408,32 @@ fn collect_value(
         Kind::ArrayOf(fields) => collect_array_of(v, &[fields], name, issues, limit),
         // Resolved by `collect_object`, which knows the enclosing tables.
         Kind::SelfArray => {}
+        Kind::ScalarMap => match v.as_object() {
+            Some(map) => {
+                for (k, val) in map {
+                    if issues.len() >= limit {
+                        break;
+                    }
+                    let valid_scalar = val.is_string()
+                        || val.is_boolean()
+                        || val.as_f64().is_some_and(f64::is_finite);
+                    if !valid_scalar {
+                        issues.push(ValidationIssue {
+                            code: "invalid_type",
+                            path: format!("{name}.{k}"),
+                            message: format!("{name}.{k} must be a string, number, or boolean"),
+                            expected: Some("a string, number, or boolean".to_string()),
+                            suggestion: None,
+                            line: None,
+                        });
+                    }
+                }
+            }
+            None => push_expect(
+                "invalid_type",
+                "an object mapping variable names to string, number, or boolean values".to_string(),
+            ),
+        },
     }
 }
 
@@ -1295,6 +1474,8 @@ const CHART_TYPES: &[&str] = &[
     "calendar",
     "candlestick",
     "chord",
+    #[cfg(feature = "dot")]
+    "dot",
     "funnel",
     "gantt",
     "gauge",
@@ -1314,12 +1495,15 @@ const CHART_TYPES: &[&str] = &[
     "radar",
     "sankey",
     "scatter",
+    "stat",
     "sunburst",
     "table",
     "theme_river",
+    "timeline",
     "tree",
     "treemap",
     "waterfall",
+    "word_cloud",
 ];
 
 /// All chart types that can be nested inside a `multi` chart's `child_charts`.
@@ -1330,6 +1514,8 @@ const CHILD_CHART_TYPES: &[&str] = &[
     "calendar",
     "candlestick",
     "chord",
+    #[cfg(feature = "dot")]
+    "dot",
     "funnel",
     "gantt",
     "gauge",
@@ -1348,19 +1534,22 @@ const CHILD_CHART_TYPES: &[&str] = &[
     "radar",
     "sankey",
     "scatter",
+    "stat",
     "sunburst",
     "table",
     "theme_river",
+    "timeline",
     "tree",
     "treemap",
     "waterfall",
+    "word_cloud",
 ];
 
 /// Returns all supported chart type names in alphabetical order.
 ///
-/// Includes the 28 core chart types plus `"multi"` composition (29 default
-/// names), and `"mermaid"` (30 total) when the `mermaid` feature is enabled.
-/// Every returned name is accepted by [`chart_json_schema`] and
+/// Includes the 31 core chart types plus `"multi"` composition (32 default
+/// names), plus `"mermaid"` and `"dot"` when those optional features are
+/// enabled. Every returned name is accepted by [`chart_json_schema`] and
 /// [`render_chart_from_json`].
 pub fn list_chart_types() -> &'static [&'static str] {
     CHART_TYPES
@@ -1390,7 +1579,7 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
         },
         "box_plot" => ChartSchemaMeta {
             title: "Box plot chart options",
-            description: "Box-and-whisker plot showing distribution quartiles and outliers via `box_series`.",
+            description: "Box-and-whisker or violin plot showing distribution quartiles and kernel density contours via `box_series` or `violin_series`.",
             tables: vec![BASE_FIELDS, BOX_PLOT_FIELDS],
             required: &[],
         },
@@ -1462,8 +1651,8 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
         },
         "line" => ChartSchemaMeta {
             title: "Line chart options",
-            description: "Line and area chart supporting smooth curves, step lines, confidence bands, time/value x-axes, and mark lines/points/areas.",
-            tables: vec![BASE_FIELDS],
+            description: "Line and area chart supporting smooth curves, step lines, slope-chart endpoint labels, confidence bands, time/value x-axes, and mark lines/points/areas.",
+            tables: vec![BASE_FIELDS, LINE_FIELDS],
             required: &[],
         },
         "lines" => ChartSchemaMeta {
@@ -1474,15 +1663,22 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
         },
         "map" => ChartSchemaMeta {
             title: "Choropleth map chart options",
-            description: "Geographic choropleth map rendered from a `geo_json` document and region `data`.",
+            description: "Geographic choropleth map rendered from a `geo_json` document and region `data`, with optional geo-scatter or bubble `points`.",
             tables: vec![BASE_FIELDS, MAP_FIELDS],
             required: &[],
         },
         #[cfg(feature = "mermaid")]
         "mermaid" => ChartSchemaMeta {
             title: "Mermaid diagram options",
-            description: "Pure-Rust Mermaid diagram renderer supporting 13 diagram types from a Mermaid `source` string.",
+            description: "Pure-Rust Mermaid diagram renderer supporting 19 diagram types from a Mermaid `source` string.",
             tables: vec![MERMAID_FIELDS],
+            required: &["source"],
+        },
+        #[cfg(feature = "dot")]
+        "dot" => ChartSchemaMeta {
+            title: "Graphviz DOT diagram options",
+            description: "Pure-Rust Graphviz DOT diagram renderer supporting `digraph` (layered Sugiyama) and `graph` (force/circular) from a DOT `source` string.",
+            tables: vec![DOT_FIELDS],
             required: &["source"],
         },
         "multi" => ChartSchemaMeta {
@@ -1527,6 +1723,12 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
             tables: vec![BASE_FIELDS, SCATTER_FIELDS],
             required: &[],
         },
+        "stat" => ChartSchemaMeta {
+            title: "Stat (KPI card) chart options",
+            description: "Grid of KPI cards showing primary values, period-over-period deltas, and optional sparklines.",
+            tables: vec![BASE_FIELDS, STAT_FIELDS],
+            required: &[],
+        },
         "sunburst" => ChartSchemaMeta {
             title: "Sunburst chart options",
             description: "Hierarchical radial sunburst chart rendered from recursive `series_data` nodes.",
@@ -1545,6 +1747,12 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
             tables: vec![BASE_FIELDS, THEME_RIVER_FIELDS],
             required: &[],
         },
+        "timeline" => ChartSchemaMeta {
+            title: "Timeline chart options",
+            description: "Horizontal milestone and roadmap timeline with optional section bands and stacked event cards per period.",
+            tables: vec![BASE_FIELDS, TIMELINE_FIELDS],
+            required: &[],
+        },
         "tree" => ChartSchemaMeta {
             title: "Tree chart options",
             description: "Hierarchical orthogonal or radial tree diagram rendered from recursive `series_data`.",
@@ -1561,6 +1769,12 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
             title: "Waterfall chart options",
             description: "Cumulative bridge / waterfall chart showing positive, negative, and total steps via `data`.",
             tables: vec![BASE_FIELDS, WATERFALL_FIELDS],
+            required: &[],
+        },
+        "word_cloud" => ChartSchemaMeta {
+            title: "Word cloud chart options",
+            description: "Deterministic spiral word cloud sizing words from `words` by weight.",
+            tables: vec![BASE_FIELDS, WORD_CLOUD_FIELDS],
             required: &[],
         },
         _ => return Err(unknown_chart_type(chart_type)),
@@ -1688,6 +1902,8 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
                 "series_list.fill",
                 "series_list.label_show",
                 "series_list.y_axis_index",
+                "end_label",
+                "end_label_formatter",
             ],
         ),
         "pie" => (
@@ -1775,8 +1991,31 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
             ],
         ),
         "bullet" => (true, &[], &["bullets", "label_show"]),
+        "stat" => (
+            true,
+            &[],
+            &[
+                "items",
+                "items.label",
+                "items.value",
+                "items.unit",
+                "items.delta",
+                "items.sparkline",
+                "columns",
+            ],
+        ),
         "treemap" => (true, &[], &["series_data"]),
-        "box_plot" => (true, &[], &["x_axis_data", "legend_show", "box_series"]),
+        "box_plot" => (
+            true,
+            &[],
+            &[
+                "x_axis_data",
+                "legend_show",
+                "box_series",
+                "violin_series",
+                "box_style",
+            ],
+        ),
         "sunburst" => (true, &[], &["series_data", "inner_radius"]),
         "sankey" => (true, &[], &["nodes", "links", "orient"]),
         "tree" => (true, &[], &["series_data", "orient", "layout"]),
@@ -1790,6 +2029,21 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
                 "series_list.name",
                 "series_list.data",
             ],
+        ),
+        "timeline" => (
+            true,
+            &[],
+            &[
+                "periods",
+                "periods.label",
+                "periods.events",
+                "periods.section",
+            ],
+        ),
+        "word_cloud" => (
+            true,
+            &[],
+            &["words", "min_font_size", "max_font_size", "rotation_angles"],
         ),
         "histogram" => (
             true,
@@ -1823,7 +2077,15 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
         "map" => (
             true,
             &[],
-            &["geo_json", "data", "colors", "thresholds", "label_show"],
+            &[
+                "geo_json",
+                "data",
+                "colors",
+                "thresholds",
+                "label_show",
+                "points",
+                "point_label_show",
+            ],
         ),
         "mermaid" => (
             false,
@@ -1834,6 +2096,22 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
                 "width",
                 "height",
                 "title_text",
+                "allow_links",
+                "theme_variables",
+            ],
+        ),
+        "dot" => (
+            false,
+            &[],
+            &[
+                "source",
+                "theme",
+                "width",
+                "height",
+                "background_color",
+                "font_family",
+                "title_text",
+                "sub_title_text",
                 "allow_links",
             ],
         ),
@@ -2064,6 +2342,10 @@ impl SchemaBuilder<'_> {
                 self.uses_tree_node = true;
                 serde_json::json!({"type": "array", "items": {"$ref": "#/$defs/tree_node"}})
             }
+            Kind::ScalarMap => serde_json::json!({
+                "type": "object",
+                "additionalProperties": {"type": ["string", "number", "boolean"]}
+            }),
         }
     }
 }
@@ -2335,6 +2617,21 @@ pub fn validate_chart_json(
                     line,
                 });
             }
+            #[cfg(feature = "dot")]
+            if child_type == "dot"
+                && issues.len() < MAX_VALIDATION_ISSUES
+                && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && let Err(Error::Dot { line, message }) = super::dot::dot_validate(src)
+            {
+                issues.push(ValidationIssue {
+                    code: "dot_syntax",
+                    path: join(&child_path, "source"),
+                    message,
+                    expected: None,
+                    suggestion: None,
+                    line,
+                });
+            }
         }
     }
 
@@ -2354,6 +2651,22 @@ pub fn validate_chart_json(
         });
     }
 
+    #[cfg(feature = "dot")]
+    if chart_type == "dot"
+        && issues.len() < MAX_VALIDATION_ISSUES
+        && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && let Err(Error::Dot { line, message }) = super::dot::dot_validate(src)
+    {
+        issues.push(ValidationIssue {
+            code: "dot_syntax",
+            path: "source".to_string(),
+            message,
+            expected: None,
+            suggestion: None,
+            line,
+        });
+    }
+
     issues.truncate(MAX_VALIDATION_ISSUES);
     Ok(issues)
 }
@@ -2362,9 +2675,9 @@ pub fn validate_chart_json(
 /// an SVG string.
 ///
 /// Supports every chart type returned by [`list_chart_types`] (including
-/// `"multi"` and, with the `mermaid` feature enabled, `"mermaid"`). Returns
-/// [`Error::Params`] listing all valid chart types when `chart_type` is
-/// unknown.
+/// `"multi"`, `"mermaid"` when the `mermaid` feature is enabled, and `"dot"`
+/// when the `dot` feature is enabled). Returns [`Error::Params`] listing all
+/// valid chart types when `chart_type` is unknown.
 pub fn render_chart_from_json(chart_type: &str, json: &str) -> Result<String> {
     match chart_type {
         "bar" => BarChart::from_json(json)?.svg(),
@@ -2373,6 +2686,8 @@ pub fn render_chart_from_json(chart_type: &str, json: &str) -> Result<String> {
         "calendar" => CalendarChart::from_json(json)?.svg(),
         "candlestick" => CandlestickChart::from_json(json)?.svg(),
         "chord" => ChordChart::from_json(json)?.svg(),
+        #[cfg(feature = "dot")]
+        "dot" => DotChart::from_json(json)?.svg(),
         "funnel" => FunnelChart::from_json(json)?.svg(),
         "gantt" => GanttChart::from_json(json)?.svg(),
         "gauge" => GaugeChart::from_json(json)?.svg(),
@@ -2392,12 +2707,15 @@ pub fn render_chart_from_json(chart_type: &str, json: &str) -> Result<String> {
         "radar" => RadarChart::from_json(json)?.svg(),
         "sankey" => SankeyChart::from_json(json)?.svg(),
         "scatter" => ScatterChart::from_json(json)?.svg(),
+        "stat" => StatChart::from_json(json)?.svg(),
         "sunburst" => SunburstChart::from_json(json)?.svg(),
         "table" => TableChart::from_json(json)?.svg(),
         "theme_river" => ThemeRiverChart::from_json(json)?.svg(),
+        "timeline" => TimelineChart::from_json(json)?.svg(),
         "tree" => TreeChart::from_json(json)?.svg(),
         "treemap" => TreemapChart::from_json(json)?.svg(),
         "waterfall" => WaterfallChart::from_json(json)?.svg(),
+        "word_cloud" => WordCloudChart::from_json(json)?.svg(),
         _ => Err(unknown_chart_type(chart_type)),
     }
 }
@@ -2429,6 +2747,8 @@ pub struct RenderLimits {
     pub max_data_points: usize,
     /// Maximum Mermaid `source` string length in bytes (default: 64 KiB).
     pub max_mermaid_source: usize,
+    /// Maximum Graphviz DOT `source` string length in bytes (default: 64 KiB).
+    pub max_dot_source: usize,
 }
 
 impl Default for RenderLimits {
@@ -2438,6 +2758,7 @@ impl Default for RenderLimits {
             max_canvas_side: 8192.0,
             max_data_points: 100_000,
             max_mermaid_source: 64 * 1024,
+            max_dot_source: 64 * 1024,
         }
     }
 }
@@ -2501,6 +2822,39 @@ fn check_canvas_sides(
     }
 }
 
+fn check_source_limit(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+    chart_type: &str,
+    limits: &RenderLimits,
+    issues: &mut Vec<ValidationIssue>,
+    limit: usize,
+) {
+    if issues.len() >= limit {
+        return;
+    }
+    let (label, field_name, max_bytes) = match chart_type {
+        "mermaid" => ("Mermaid", "max_mermaid_source", limits.max_mermaid_source),
+        "dot" => ("DOT", "max_dot_source", limits.max_dot_source),
+        _ => return,
+    };
+    if let Some(src) = obj.get("source").and_then(|v| v.as_str())
+        && src.len() > max_bytes
+    {
+        issues.push(ValidationIssue {
+            code: "limit_exceeded",
+            path: join(prefix, "source"),
+            message: format!(
+                "{label} source ({} bytes) exceeds {field_name} ({max_bytes})",
+                src.len()
+            ),
+            expected: Some(format!("<= {max_bytes} bytes")),
+            suggestion: None,
+            line: None,
+        });
+    }
+}
+
 fn check_limits(
     chart_type: &str,
     value: &serde_json::Value,
@@ -2510,24 +2864,7 @@ fn check_limits(
 ) {
     if let Some(obj) = value.as_object() {
         check_canvas_sides(obj, "", limits, issues, limit);
-        if chart_type == "mermaid"
-            && issues.len() < limit
-            && let Some(src) = obj.get("source").and_then(|v| v.as_str())
-            && src.len() > limits.max_mermaid_source
-        {
-            issues.push(ValidationIssue {
-                code: "limit_exceeded",
-                path: "source".to_string(),
-                message: format!(
-                    "Mermaid source ({} bytes) exceeds max_mermaid_source ({})",
-                    src.len(),
-                    limits.max_mermaid_source
-                ),
-                expected: Some(format!("<= {} bytes", limits.max_mermaid_source)),
-                suggestion: None,
-                line: None,
-            });
-        }
+        check_source_limit(obj, "", chart_type, limits, issues, limit);
         if chart_type == "multi"
             && let Some(children) = obj.get("child_charts").and_then(|v| v.as_array())
         {
@@ -2538,23 +2875,8 @@ fn check_limits(
                 if let Some(child_obj) = child.as_object() {
                     let prefix = format!("child_charts[{i}]");
                     check_canvas_sides(child_obj, &prefix, limits, issues, limit);
-                    if issues.len() < limit
-                        && child_obj.get("type").and_then(|v| v.as_str()) == Some("mermaid")
-                        && let Some(src) = child_obj.get("source").and_then(|v| v.as_str())
-                        && src.len() > limits.max_mermaid_source
-                    {
-                        issues.push(ValidationIssue {
-                            code: "limit_exceeded",
-                            path: join(&prefix, "source"),
-                            message: format!(
-                                "Mermaid source ({} bytes) exceeds max_mermaid_source ({})",
-                                src.len(),
-                                limits.max_mermaid_source
-                            ),
-                            expected: Some(format!("<= {} bytes", limits.max_mermaid_source)),
-                            suggestion: None,
-                            line: None,
-                        });
+                    if let Some(child_type) = child_obj.get("type").and_then(|v| v.as_str()) {
+                        check_source_limit(child_obj, &prefix, child_type, limits, issues, limit);
                     }
                 }
             }
@@ -2581,8 +2903,8 @@ fn check_limits(
 }
 
 /// Like [`validate_chart_json`], plus [`RenderLimits`] enforcement
-/// (`max_canvas_side`, `max_data_points`, `max_mermaid_source`), reporting
-/// violations with `code: "limit_exceeded"`.
+/// (`max_canvas_side`, `max_data_points`, `max_mermaid_source`,
+/// `max_dot_source`), reporting violations with `code: "limit_exceeded"`.
 pub fn validate_chart_json_with_limits(
     chart_type: &str,
     options: &serde_json::Value,
@@ -2843,7 +3165,7 @@ mod tests {
                 HORIZONTAL_BAR_FIELDS
             ),
             chart!("bullet", BulletChart, BASE_FIELDS, BULLET_FIELDS),
-            chart!("line", LineChart, BASE_FIELDS),
+            chart!("line", LineChart, BASE_FIELDS, LINE_FIELDS),
             chart!("lines", LinesChart, BASE_FIELDS, LINES_FIELDS),
             chart!("map", MapChart, BASE_FIELDS, MAP_FIELDS),
             chart!("parallel", ParallelChart, BASE_FIELDS),
@@ -2852,6 +3174,7 @@ mod tests {
             chart!("radar", RadarChart, BASE_FIELDS, RADAR_FIELDS),
             chart!("sankey", SankeyChart, BASE_FIELDS, SANKEY_FIELDS),
             chart!("scatter", ScatterChart, BASE_FIELDS, SCATTER_FIELDS),
+            chart!("stat", StatChart, BASE_FIELDS, STAT_FIELDS),
             chart!("sunburst", SunburstChart, BASE_FIELDS, SUNBURST_FIELDS),
             chart!("table", TableChart, TABLE_FIELDS),
             chart!(
@@ -2860,11 +3183,15 @@ mod tests {
                 BASE_FIELDS,
                 THEME_RIVER_FIELDS
             ),
+            chart!("timeline", TimelineChart, BASE_FIELDS, TIMELINE_FIELDS),
             chart!("tree", TreeChart, BASE_FIELDS, TREE_FIELDS),
             chart!("treemap", TreemapChart, BASE_FIELDS, TREEMAP_FIELDS),
             chart!("waterfall", WaterfallChart, BASE_FIELDS, WATERFALL_FIELDS),
+            chart!("word_cloud", WordCloudChart, BASE_FIELDS, WORD_CLOUD_FIELDS),
             #[cfg(feature = "mermaid")]
             chart!("mermaid", MermaidChart, MERMAID_FIELDS),
+            #[cfg(feature = "dot")]
+            chart!("dot", DotChart, DOT_FIELDS),
         ]
     }
 
@@ -2873,6 +3200,7 @@ mod tests {
         // Keys whose values have a shape of their own.
         let special = match (chart, path) {
             (_, "theme") => json!(["dark"]),
+            (_, "sketch") => json!([true, false]),
             ("calendar", "start_date") => json!(["2024-02-01"]),
             ("calendar", "end_date") => json!(["2024-03-01"]),
             ("calendar", "data") => json!([[["2024-02-05", 3]]]),
@@ -2931,6 +3259,7 @@ mod tests {
                 .iter()
                 .flat_map(|k| samples(chart, path, *k))
                 .collect(),
+            Kind::ScalarMap => vec![json!({"primaryColor": "#4f46e5"})],
             Kind::GeoJson | Kind::Array | Kind::Object(_) | Kind::ArrayOf(_) | Kind::SelfArray => {
                 panic!("{chart}: no sample for {path}")
             }
@@ -2949,19 +3278,35 @@ mod tests {
             "mark_points" => vec![json!({"category": "max"}), json!({"category": "index"})],
             "texts" => vec![json!({"text": "t"})],
             "bullets" => vec![json!({"name": "b", "value": 1})],
+            "items" => vec![json!({"label": "a", "value": 1})],
+            "periods" => vec![json!({"label": "2024", "events": ["a"]})],
             "mark_areas" => vec![json!({"from": 1, "to": 2})],
             "band" => vec![json!({"lower": [1, 2], "upper": [3, 4]})],
             "nodes" => vec![json!({"name": "a"})],
             "links" => vec![json!({"source": "a", "target": "b", "value": 1})],
             "box_series" => vec![json!({"name": "b", "data": [[1, 2, 3, 4, 5]]})],
+            "violin_series" => vec![json!({"name": "v", "data": [[1, 2, 3, 4, 5]]})],
             "tasks" => vec![json!({"name": "t", "start": 1, "end": 5})],
             "indicators" => vec![json!({"name": "i", "max": 10})],
             "series_data" => vec![json!({"name": "n", "value": 1})],
+            "points" => vec![json!({"coord": [0, 0]})],
+            "words" => vec![json!({"name": "rust", "value": 10})],
             "lines" => vec![
                 json!({"from": [0, 0], "to": [1, 1], "value": 1}),
                 json!({"coords": [[0, 0], [1, 1]], "value": 1}),
             ],
             _ => vec![json!({})],
+        }
+    }
+
+    fn nested_object(kind: Kind) -> Option<&'static [Field]> {
+        match kind {
+            Kind::Object(nested) | Kind::ArrayOf(nested) => Some(nested),
+            Kind::AnyOf(variants) => variants.iter().find_map(|k| match k {
+                Kind::Object(nested) | Kind::ArrayOf(nested) => Some(*nested),
+                _ => None,
+            }),
+            _ => None,
         }
     }
 
@@ -2985,7 +3330,7 @@ mod tests {
                     items(&name).into_iter().map(|i| json!([i])).collect(),
                 ),
                 Kind::SelfArray => (None, items(path).into_iter().map(|i| json!([i])).collect()),
-                kind => (None, samples(chart, &name, kind)),
+                kind => (nested_object(kind), samples(chart, &name, kind)),
             };
             let changes = inside.iter().any(|item| {
                 let plain = parse(&wrap(item.clone()).to_string());
@@ -3110,7 +3455,7 @@ mod tests {
             return;
         }
         for field in fields {
-            if let Kind::Object(nested) | Kind::ArrayOf(nested) = field.kind {
+            if let Some(nested) = nested_object(field.kind) {
                 let path = format!("{path}.{}", field.name);
                 check_reference(reference, &path, nested, seen, errors);
             }
@@ -3147,6 +3492,8 @@ mod tests {
                 &mut seen,
                 &mut errors,
             );
+            #[cfg(not(feature = "dot"))]
+            check_reference(&reference, "dot", DOT_FIELDS, &mut seen, &mut errors);
             check_reference(&reference, "multi", MULTI_FIELDS, &mut seen, &mut errors);
             check_reference(
                 &reference,
@@ -3211,14 +3558,15 @@ mod tests {
             };
             match (rest, field.kind) {
                 (None, _) => true,
-                (Some(rest), Kind::Object(nested) | Kind::ArrayOf(nested)) => {
-                    resolves(&[nested], rest)
-                }
-                _ => false,
+                (Some(rest), kind) => match nested_object(kind) {
+                    Some(nested) => resolves(&[nested], rest),
+                    None => false,
+                },
             }
         }
         let mut charts: Vec<&str> = CHART_TYPES.to_vec();
         charts.push("mermaid");
+        charts.push("dot");
         for chart in charts {
             let Ok(meta) = chart_schema_meta(chart) else {
                 continue;
@@ -3264,6 +3612,16 @@ mod tests {
                 "data[0][0]",
             ),
             (
+                &[BASE_FIELDS, MAP_FIELDS],
+                r#"{"points": [{"coord": [1]}]}"#,
+                "points[0].coord",
+            ),
+            (
+                &[BASE_FIELDS, WORD_CLOUD_FIELDS],
+                r#"{"words": [{"name": "a", "value": "bad"}]}"#,
+                "words[0].value",
+            ),
+            (
                 &[BASE_FIELDS, HEATMAP_FIELDS],
                 r#"{"series": {"data": [[-1, 5]]}}"#,
                 "series.data[0][0]",
@@ -3272,6 +3630,11 @@ mod tests {
                 &[BASE_FIELDS, BOX_PLOT_FIELDS],
                 r#"{"box_series": [{"name": "a", "data": [[1, 2, 3]]}]}"#,
                 "box_series[0].data[0]",
+            ),
+            (
+                &[BASE_FIELDS, BOX_PLOT_FIELDS],
+                r#"{"violin_series": [{"name": "a", "data": [["bad"]]}]}"#,
+                "violin_series[0].data[0]",
             ),
             (
                 &[BASE_FIELDS, LINES_FIELDS],

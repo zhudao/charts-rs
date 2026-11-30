@@ -76,6 +76,10 @@ pub struct ChartBase {
     /// sankey, histogram, polar bar, chord).
     pub animation: Option<AnimationConfig>,
 
+    /// Optional hand-drawn / Excalidraw-style sketch rendering configuration.
+    pub sketch: Option<SketchConfig>,
+    pub(crate) explicit_sketch: bool,
+
     /// The data series of the chart.
     pub series_list: Vec<Series>,
 
@@ -625,6 +629,15 @@ impl ChartBase {
         if let Some(font_family) = get_string_from_value(&data, "font_family") {
             self.font_family = font_family;
         }
+        if let Some(background_color) = get_color_from_value(&data, "background_color") {
+            // The default marker is filled with the background; keep it so.
+            if let Some(Symbol::Circle(_, Some(fill))) = self.series.symbol.as_mut()
+                && *fill == self.background_color
+            {
+                *fill = background_color;
+            }
+            self.background_color = background_color;
+        }
         if let Some(title_text) = get_string_from_value(&data, "title_text") {
             self.title.text = title_text;
         }
@@ -862,6 +875,10 @@ impl ChartBase {
                 config.delay = d as u32;
             }
             self.animation = Some(config);
+        }
+        if let Some(sketch) = get_sketch_from_value(&data, "sketch") {
+            self.sketch = sketch;
+            self.explicit_sketch = true;
         }
         if let Some(v) = get_bool_from_value(&data, "tooltip_show") {
             self.tooltip.show = v;
@@ -1551,7 +1568,7 @@ impl ChartBase {
             axis_width,
             axis_height,
         );
-        if left_width > 0.0 {
+        if !self.y_axis_hidden && left_width > 0.0 {
             self.render_y_axis(
                 c.child(Box::default()),
                 y_axis_configs,
@@ -1561,7 +1578,7 @@ impl ChartBase {
                 0,
             );
         }
-        if right_width > 0.0 {
+        if !self.y_axis_hidden && right_width > 0.0 {
             self.render_y_axis(
                 c.child(Box {
                     left: c.width() - right_width,
@@ -1618,6 +1635,7 @@ impl ChartBase {
     pub(crate) fn new_canvas(&self) -> Canvas {
         let mut c = Canvas::new_width_xy(self.width, self.height, self.x, self.y);
         c.compact = self.compact;
+        c.sketch = self.sketch.clone();
         c.set_texts(overlay_texts(
             &self.texts,
             &self.font_family,
@@ -2037,6 +2055,575 @@ impl ChartBase {
             }
         }
     }
+    /// Resolves the color of one bar/dot at `point_idx` in `series`.
+    pub(crate) fn resolve_bar_point_color(
+        &self,
+        series: &Series,
+        series_idx: usize,
+        point_idx: usize,
+    ) -> Color {
+        if let Some(colors) = &series.colors
+            && let Some(Some(color)) = colors.get(point_idx)
+        {
+            return *color;
+        }
+        get_color(&self.series.colors, series.index.unwrap_or(series_idx))
+    }
+
+    /// Draws a lollipop/dumbbell head circle and its optional hover tooltip.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_bar_dot(
+        &self,
+        c: &mut Canvas,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        color: Color,
+        tooltip_text: Option<String>,
+        dataset: Vec<(String, String)>,
+    ) {
+        c.circle(Circle {
+            stroke_color: Some(color),
+            fill: Some(color),
+            cx,
+            cy,
+            r,
+            class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+            title: tooltip_text.clone(),
+            dataset,
+            ..Default::default()
+        });
+        if let Some(text) = tooltip_text {
+            c.text_unmeasured(Text {
+                text,
+                class: Some("ct-tip".to_string()),
+                font_weight: self.tooltip.font.weight.clone(),
+                font_family: Some(self.font_family.clone()),
+                font_color: Some(self.tooltip_font_color(self.series.label.font.color)),
+                font_size: Some(self.tooltip_font_size(self.series.label.font.size)),
+                x: Some(cx),
+                y: Some(cy - r),
+                dy: Some(-4.0),
+                text_anchor: Some("middle".to_string()),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn format_end_label(
+        &self,
+        series: &Series,
+        actual_i: usize,
+        raw_value: f32,
+        formatter: Option<&str>,
+    ) -> String {
+        if let Some(fmt) = formatter.filter(|s| !s.is_empty()) {
+            let category = self.x_label(series, actual_i);
+            return super::util::format_series_label(
+                fmt,
+                raw_value,
+                &series.name,
+                category.as_deref().unwrap_or(""),
+            );
+        }
+        let val_str = self.format_series_label(series, actual_i, raw_value);
+        if series.name.is_empty() {
+            val_str
+        } else {
+            format!("{} {}", series.name, val_str)
+        }
+    }
+
+    pub(crate) fn reserve_line_end_label_margins(
+        &mut self,
+        series_list: &[&Series],
+        end_label: EndLabelPosition,
+        formatter: Option<&str>,
+    ) {
+        if end_label == EndLabelPosition::None || series_list.is_empty() {
+            return;
+        }
+        const END_LABEL_GAP: f32 = 8.0;
+        let has_continuous = self.has_x_values();
+        let x_count_limit = if has_continuous {
+            self.x_count()
+        } else {
+            self.x_axis.data.len()
+        };
+
+        let mut max_left_w = 0.0_f32;
+        let mut max_right_w = 0.0_f32;
+        for series in series_list {
+            let mut first: Option<(usize, f32)> = None;
+            let mut last: Option<(usize, f32)> = None;
+            for (i, value) in series.iter_values().enumerate() {
+                let actual_i = if has_continuous {
+                    self.x_slot(series, i)
+                } else {
+                    i.saturating_add(series.start_index)
+                };
+                if value == NIL_VALUE
+                    || (has_continuous && self.x_value(series, actual_i).is_none())
+                    || (x_count_limit > 0 && actual_i >= x_count_limit)
+                {
+                    continue;
+                }
+                if first.is_none() {
+                    first = Some((actual_i, value));
+                }
+                last = Some((actual_i, value));
+            }
+            if let (Some((i0, v0)), Some((i1, v1))) = (first, last) {
+                if matches!(end_label, EndLabelPosition::End | EndLabelPosition::Both) {
+                    let label = self.format_end_label(series, i1, v1, formatter);
+                    if let Ok(b) = measure_text_width_family(
+                        &self.font_family,
+                        self.series.label.font.size,
+                        &label,
+                    ) {
+                        max_right_w = max_right_w.max(b.width());
+                    }
+                }
+                if matches!(end_label, EndLabelPosition::Start | EndLabelPosition::Both)
+                    && !(end_label == EndLabelPosition::Both && i0 == i1)
+                {
+                    let label = self.format_end_label(series, i0, v0, formatter);
+                    if let Ok(b) = measure_text_width_family(
+                        &self.font_family,
+                        self.series.label.font.size,
+                        &label,
+                    ) {
+                        max_left_w = max_left_w.max(b.width());
+                    }
+                }
+            }
+        }
+
+        let x_boundary_gap = self.x_axis.boundary_gap.unwrap_or(true);
+        let is_continuous = self.x_axis.kind != AxisType::Category || has_continuous;
+        let n_cats = self
+            .x_axis
+            .data
+            .len()
+            .max(
+                series_list
+                    .iter()
+                    .map(|s| s.data.len() + s.start_index)
+                    .max()
+                    .unwrap_or(1),
+            )
+            .max(1) as f32;
+        let slack = if !is_continuous && x_boundary_gap {
+            0.5 / n_cats * (self.width * 0.75)
+        } else {
+            0.0
+        };
+        let max_gutter = (self.width * 0.32).max(60.0);
+
+        if matches!(end_label, EndLabelPosition::End | EndLabelPosition::Both)
+            && self.grid.right.is_none()
+            && !series_list.iter().any(|s| s.y_axis_index != 0)
+            && max_right_w > 0.0
+        {
+            let extra_r = (END_LABEL_GAP + max_right_w + 6.0 - slack).max(0.0);
+            if extra_r > 0.0 {
+                self.grid.right = Some((self.margin.right + extra_r).min(max_gutter));
+            }
+        }
+        if matches!(end_label, EndLabelPosition::Start | EndLabelPosition::Both)
+            && self.grid.left.is_none()
+            && self.y_axis_hidden
+            && max_left_w > 0.0
+        {
+            let extra_l = (END_LABEL_GAP + max_left_w + 6.0 - slack).max(0.0);
+            if extra_l > 0.0 {
+                self.grid.left = Some((self.margin.left + extra_l).min(max_gutter));
+            }
+        }
+    }
+
+    pub(crate) fn render_line_end_labels(
+        &self,
+        layout: &CartesianLayout,
+        series_list: &[&Series],
+        end_label: EndLabelPosition,
+        formatter: Option<&str>,
+        avoid_overlap: bool,
+    ) {
+        if end_label == EndLabelPosition::None || series_list.is_empty() {
+            return;
+        }
+        const END_LABEL_GAP: f32 = 8.0;
+
+        let mut c = layout.plot();
+        let y_axis_values_list = layout.y_axis_values();
+        let max_height = layout.max_height;
+        let axis_height = layout.axis_height;
+        let series_data_count = layout.x_count;
+        let x_scale = layout.x.as_ref();
+
+        let x_boundary_gap = self.x_axis.boundary_gap.unwrap_or(true);
+        let split_unit_offset = if !x_boundary_gap { 1.0_f32 } else { 0.0_f32 };
+        let split_unit_count = (series_data_count as f32 - split_unit_offset).max(1.0);
+        let unit_width = c.width() / split_unit_count;
+
+        struct EndpointItem {
+            pt: Point,
+            text: String,
+            color: Color,
+        }
+
+        let mut stack_acc: Vec<(String, Vec<f32>)> = vec![];
+        let mut left_items: Vec<EndpointItem> = vec![];
+        let mut right_items: Vec<EndpointItem> = vec![];
+
+        for (index, series) in series_list.iter().enumerate() {
+            let y_axis_values = if series.y_axis_index >= y_axis_values_list.len() {
+                y_axis_values_list[0]
+            } else {
+                y_axis_values_list[series.y_axis_index]
+            };
+            let stack_key = series
+                .stack
+                .as_ref()
+                .map(|s| format!("{}_{}", s, series.y_axis_index));
+            let acc_idx = if let Some(ref key) = stack_key {
+                if let Some(pos) = stack_acc.iter().position(|(k, _)| k == key) {
+                    Some(pos)
+                } else {
+                    stack_acc.push((key.clone(), vec![0.0_f32; series_data_count]));
+                    Some(stack_acc.len() - 1)
+                }
+            } else {
+                None
+            };
+
+            let mut first_pt: Option<(Point, usize, f32)> = None;
+            let mut last_pt: Option<(Point, usize, f32)> = None;
+
+            for (i, value) in series.iter_values().enumerate() {
+                let actual_i = match x_scale {
+                    Some(_) => self.x_slot(series, i),
+                    None => i.saturating_add(series.start_index),
+                };
+                let continuous_x = x_scale.map(|scale| {
+                    self.x_value(series, actual_i)
+                        .map(|x_value| scale.px(x_value))
+                });
+                if value == NIL_VALUE || continuous_x == Some(None) {
+                    continue;
+                }
+                if actual_i >= series_data_count {
+                    continue;
+                }
+                let base_acc = match acc_idx {
+                    Some(idx) => stack_acc[idx].1[actual_i],
+                    None => 0.0,
+                };
+                let effective_value = base_acc + value;
+                if let Some(idx) = acc_idx {
+                    stack_acc[idx].1[actual_i] = effective_value;
+                }
+                let x = match continuous_x.flatten() {
+                    Some(x) => x,
+                    None => {
+                        let mut x = unit_width * actual_i as f32;
+                        if x_boundary_gap {
+                            x += unit_width / 2.0;
+                        }
+                        x
+                    }
+                };
+                let y = y_axis_values.get_offset_height(effective_value, max_height);
+                let pt: Point = (x, y).into();
+                if first_pt.is_none() {
+                    first_pt = Some((pt, actual_i, value));
+                }
+                last_pt = Some((pt, actual_i, value));
+            }
+
+            let color = get_color(&self.series.colors, series.index.unwrap_or(index));
+            if let (Some((pt0, i0, v0)), Some((pt1, i1, v1))) = (first_pt, last_pt) {
+                if matches!(end_label, EndLabelPosition::End | EndLabelPosition::Both) {
+                    right_items.push(EndpointItem {
+                        pt: pt1,
+                        text: self.format_end_label(series, i1, v1, formatter),
+                        color,
+                    });
+                }
+                if matches!(end_label, EndLabelPosition::Start | EndLabelPosition::Both)
+                    && !(end_label == EndLabelPosition::Both && i0 == i1)
+                {
+                    left_items.push(EndpointItem {
+                        pt: pt0,
+                        text: self.format_end_label(series, i0, v0, formatter),
+                        color,
+                    });
+                }
+            }
+        }
+
+        let font_size = self.series.label.font.size;
+        let min_step = font_size + 3.0;
+        let top_bound = font_size * 0.5;
+        let bottom_bound = (axis_height - font_size * 0.3).max(top_bound);
+
+        let place_ys = |items: &[EndpointItem]| -> Vec<f32> {
+            let mut ys: Vec<(usize, f32)> = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (i, item.pt.y))
+                .collect();
+            if avoid_overlap && ys.len() > 1 {
+                relax_end_labels(&mut ys, min_step, top_bound, bottom_bound);
+            }
+            let mut out = vec![0.0_f32; items.len()];
+            for (idx, y) in ys {
+                out[idx] = y;
+            }
+            out
+        };
+
+        let right_ys = place_ys(&right_items);
+        for (item, &placed_y) in right_items.iter().zip(&right_ys) {
+            let avail_r =
+                (c.width() + c.margin.right - (item.pt.x + END_LABEL_GAP) - 2.0).max(20.0);
+            let text = text_ellipsis(&self.font_family, font_size, &item.text, avail_r);
+            if (placed_y - item.pt.y).abs() > 2.5 {
+                c.line(Line {
+                    color: Some(item.color.with_alpha(160)),
+                    stroke_width: 1.0,
+                    left: item.pt.x + 3.0,
+                    top: item.pt.y,
+                    right: item.pt.x + END_LABEL_GAP - 2.0,
+                    bottom: placed_y,
+                    stroke_dash_array: None,
+                });
+            }
+            c.text_unmeasured(Text {
+                text,
+                font_family: Some(self.font_family.clone()),
+                font_size: Some(font_size),
+                font_color: Some(self.series.label.font.color),
+                font_weight: self.series.label.font.weight.clone(),
+                x: Some(item.pt.x + END_LABEL_GAP),
+                y: Some(placed_y + font_size * 0.35),
+                text_anchor: Some("start".to_string()),
+                ..Default::default()
+            });
+        }
+
+        let left_ys = place_ys(&left_items);
+        for (item, &placed_y) in left_items.iter().zip(&left_ys) {
+            if self.y_axis_hidden || item.pt.x - END_LABEL_GAP >= 24.0 {
+                let avail_l = if self.y_axis_hidden {
+                    (item.pt.x - END_LABEL_GAP + c.margin.left - 2.0).max(20.0)
+                } else {
+                    (item.pt.x - END_LABEL_GAP - 2.0).max(20.0)
+                };
+                let text = text_ellipsis(&self.font_family, font_size, &item.text, avail_l);
+                if (placed_y - item.pt.y).abs() > 2.5 {
+                    c.line(Line {
+                        color: Some(item.color.with_alpha(160)),
+                        stroke_width: 1.0,
+                        left: item.pt.x - 3.0,
+                        top: item.pt.y,
+                        right: item.pt.x - END_LABEL_GAP + 2.0,
+                        bottom: placed_y,
+                        stroke_dash_array: None,
+                    });
+                }
+                c.text_unmeasured(Text {
+                    text,
+                    font_family: Some(self.font_family.clone()),
+                    font_size: Some(font_size),
+                    font_color: Some(self.series.label.font.color),
+                    font_weight: self.series.label.font.weight.clone(),
+                    x: Some(item.pt.x - END_LABEL_GAP),
+                    y: Some(placed_y + font_size * 0.35),
+                    text_anchor: Some("end".to_string()),
+                    ..Default::default()
+                });
+            } else {
+                let avail_in = (c.width() - (item.pt.x + END_LABEL_GAP) - 2.0).max(20.0);
+                let text = text_ellipsis(&self.font_family, font_size, &item.text, avail_in);
+                c.text_unmeasured(Text {
+                    text,
+                    font_family: Some(self.font_family.clone()),
+                    font_size: Some(font_size),
+                    font_color: Some(self.series.label.font.color),
+                    font_weight: self.series.label.font.weight.clone(),
+                    x: Some(item.pt.x + END_LABEL_GAP),
+                    y: Some(placed_y - 4.0),
+                    text_anchor: Some("start".to_string()),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    fn render_bar_error_bars(&self, c: &mut Canvas, error_bars: &[(f32, f32, f32, f32)], cap: f32) {
+        for &(x, low, high, width) in error_bars {
+            let stroke = (self.series.label.font.color, width);
+            render_error_bar(c, x, (low, high), cap, stroke);
+        }
+    }
+
+    /// Renders dumbbell series: all categories share their band center,
+    /// connector lines are drawn across min..max first, then dots on top.
+    #[allow(clippy::too_many_arguments)]
+    fn render_dumbbell_bars(
+        &self,
+        mut c1: Canvas,
+        series_list: &[&Series],
+        y_axis_values_list: &[&AxisValues],
+        max_height: f32,
+        series_data_count: usize,
+        x_scale: Option<&ContinuousX>,
+        unit_width: f32,
+        tooltip: bool,
+    ) -> Vec<Vec<SeriesLabel>> {
+        struct DumbbellPoint<'a> {
+            series_idx: usize,
+            series: &'a Series,
+            actual_i: usize,
+            point_idx: usize,
+            value: f32,
+            cx: f32,
+            y: f32,
+            y_axis_values: &'a AxisValues,
+        }
+
+        let mut category_ys: Vec<Vec<(f32, f32, usize)>> = vec![vec![]; series_data_count];
+        let mut dots: Vec<Vec<DumbbellPoint<'_>>> = Vec::with_capacity(series_list.len());
+
+        for (series_idx, series) in series_list.iter().enumerate() {
+            let y_axis_values = if series.y_axis_index >= y_axis_values_list.len() {
+                y_axis_values_list[0]
+            } else {
+                y_axis_values_list[series.y_axis_index]
+            };
+            let mut series_dots = vec![];
+            for (i, value) in series.iter_values().enumerate() {
+                if value == NIL_VALUE {
+                    continue;
+                }
+                let actual_i = match x_scale {
+                    Some(_) => self.x_slot(series, i),
+                    None => i.saturating_add(series.start_index),
+                };
+                if actual_i >= series_data_count {
+                    continue;
+                }
+                let band_left = match x_scale {
+                    Some(scale) => match self.x_value(series, actual_i) {
+                        Some(x) => scale.px(x) - unit_width / 2.0,
+                        None => continue,
+                    },
+                    None => unit_width * actual_i as f32,
+                };
+                let cx = band_left + unit_width / 2.0;
+                let y = y_axis_values.get_offset_height(value, max_height);
+                category_ys[actual_i].push((cx, y, series_idx));
+                series_dots.push(DumbbellPoint {
+                    series_idx,
+                    series,
+                    actual_i,
+                    point_idx: i,
+                    value,
+                    cx,
+                    y,
+                    y_axis_values,
+                });
+            }
+            dots.push(series_dots);
+        }
+
+        let mut bottom_series: Vec<Option<usize>> = vec![None; series_data_count];
+        for (actual_i, pts) in category_ys.iter().enumerate() {
+            if pts.len() < 2 {
+                continue;
+            }
+            let cx = pts[0].0;
+            let min_y = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+            let max_y = pts.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+            bottom_series[actual_i] = pts.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.2);
+            c1.line(Line {
+                color: Some(self.x_axis.stroke_color),
+                left: cx,
+                top: min_y,
+                right: cx,
+                bottom: max_y,
+                stroke_width: 3.0,
+                stroke_dash_array: None,
+            });
+        }
+
+        let r = (unit_width * 0.15).clamp(3.0, 6.0);
+        let font_size = self.series.label.font.size;
+        let mut series_labels_list = vec![];
+        let mut error_bars: Vec<(f32, f32, f32, f32)> = vec![];
+
+        for series_dots in dots {
+            let Some(first) = series_dots.first() else {
+                continue;
+            };
+            let label_show = first.series.label_show;
+            let mut series_labels = vec![];
+            for dot in series_dots {
+                let color = self.resolve_bar_point_color(dot.series, dot.series_idx, dot.point_idx);
+                let label = if dot.series.label_show || tooltip {
+                    self.format_series_label(dot.series, dot.actual_i, dot.value)
+                } else {
+                    String::new()
+                };
+                let mut dataset = self.point_dataset(dot.series, dot.actual_i, dot.value);
+                let mut range = String::new();
+                if let Some((lower, upper)) = dot
+                    .series
+                    .error_bar
+                    .as_ref()
+                    .and_then(|e| e.bounds(dot.point_idx))
+                {
+                    error_bars.push((
+                        dot.cx,
+                        dot.y_axis_values.get_offset_height(lower, max_height),
+                        dot.y_axis_values.get_offset_height(upper, max_height),
+                        SeriesBand::error_bar_width(dot.series.error_bar.as_ref()),
+                    ));
+                    let (lower, upper) = (format_float(lower), format_float(upper));
+                    range = format!(" ({lower} – {upper})");
+                    dataset.push(("lower".to_string(), lower));
+                    dataset.push(("upper".to_string(), upper));
+                }
+                let tooltip_text = if tooltip {
+                    Some(format!("{}: {}{}", dot.series.name, label, range))
+                } else {
+                    None
+                };
+                self.render_bar_dot(&mut c1, dot.cx, dot.y, r, color, tooltip_text, dataset);
+                if dot.series.label_show {
+                    let is_bottom = bottom_series[dot.actual_i] == Some(dot.series_idx);
+                    let label_y = if is_bottom {
+                        dot.y + r + font_size + 8.0
+                    } else {
+                        dot.y - r
+                    };
+                    series_labels.push(SeriesLabel {
+                        point: (dot.cx, label_y).into(),
+                        text: label,
+                    });
+                }
+            }
+            if label_show {
+                series_labels_list.push(series_labels);
+            }
+        }
+
+        self.render_bar_error_bars(&mut c1, &error_bars, r.clamp(2.0, 6.0));
+        series_labels_list
+    }
+
     /// Renders the bar widget for canvas.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_bar(
@@ -2051,6 +2638,7 @@ impl ChartBase {
         animation: Option<&AnimationConfig>,
         tooltip: bool,
         label_inside: bool,
+        bar_style: BarStyle,
     ) -> Vec<Vec<SeriesLabel>> {
         if series_list.is_empty() {
             return vec![];
@@ -2066,6 +2654,19 @@ impl ChartBase {
             None => c1.width() / series_data_count as f32,
         }
         .max(0.0);
+
+        if bar_style == BarStyle::Dumbbell {
+            return self.render_dumbbell_bars(
+                c1,
+                series_list,
+                y_axis_values_list,
+                max_height,
+                series_data_count,
+                x_scale,
+                unit_width,
+                tooltip,
+            );
+        }
         let bar_chart_margin = 5.0_f32;
         let bar_chart_gap = 3.0_f32;
         let bar_chart_min_width = 1.0_f32;
@@ -2123,17 +2724,6 @@ impl ChartBase {
         // `(x, low end, high end, stroke width)` of the error bars of the
         // values.
         let mut error_bars: Vec<(f32, f32, f32, f32)> = vec![];
-        let get_bar_color = |colors: &Option<Vec<Option<Color>>>, index: usize| -> Option<Color> {
-            if let Some(colors) = &colors {
-                if colors.len() <= index {
-                    return None;
-                }
-                if let Some(color) = colors[index] {
-                    return Some(color);
-                }
-            }
-            None
-        };
 
         for (series_idx, series) in series_list.iter().enumerate() {
             let slot_index = series_slot_indices[series_idx];
@@ -2142,7 +2732,6 @@ impl ChartBase {
             } else {
                 y_axis_values_list[series.y_axis_index]
             };
-            let color = get_color(&self.series.colors, series.index.unwrap_or(series_idx));
             // Bars grow from the 0 line, not from the axis bottom, so negative
             // values hang below it. With a minimum above 0 (a `min` of its own)
             // or a log scale there is no 0 on the axis; fall back to the axis
@@ -2192,7 +2781,7 @@ impl ChartBase {
 
                 // `y_end` is the value end of the bar (where a label goes);
                 // the rect spans from there to the stack base / zero line.
-                let (y_top, bar_height, y_end) = if let Some(aidx) = acc_idx {
+                let (y_top, bar_height, y_end, y_base) = if let Some(aidx) = acc_idx {
                     let (pos, neg) = stack_acc[aidx].1[actual_i];
                     let base = if value >= 0.0 { pos } else { neg };
                     let y_end = y_axis_values.get_offset_height(base + value, max_height);
@@ -2201,19 +2790,16 @@ impl ChartBase {
                     } else {
                         y_axis_values.get_offset_height(base, max_height)
                     };
-                    (y_end.min(y_base), (y_base - y_end).abs(), y_end)
+                    (y_end.min(y_base), (y_base - y_end).abs(), y_end, y_base)
                 } else {
                     let y = y_axis_values.get_offset_height(value, max_height);
-                    (y.min(zero_y), (zero_y - y).abs(), y)
+                    (y.min(zero_y), (zero_y - y).abs(), y, zero_y)
                 };
 
-                let mut fill_color = get_bar_color(&series.colors, i);
-                if fill_color.is_none() {
-                    fill_color = Some(color);
-                }
-                let fill: Option<Fill> = fill_color.map(|c| c.into());
+                let point_color = self.resolve_bar_point_color(series, series_idx, i);
+                let fill: Option<Fill> = Some(point_color.into());
 
-                let bar_style =
+                let anim_style =
                     animation.map(|a| format!("animation-delay:{}ms", actual_i as u32 * a.delay));
                 // A bar may carry both the grow-animation class and the
                 // CSS hover-tooltip trigger class.
@@ -2258,45 +2844,68 @@ impl ChartBase {
                     String::new()
                 };
 
-                c1.rect(Rect {
-                    fill,
-                    left,
-                    top: y_top,
-                    width: bar_width,
-                    height: bar_height,
-                    rx: radius,
-                    ry: radius,
-                    class: bar_class,
-                    style: bar_style,
-                    // Native <title> for accessibility / screen readers.
-                    title: if tooltip {
-                        Some(tooltip_text.clone())
-                    } else {
-                        None
-                    },
-                    dataset,
-                    color: None,
-                    stroke_width: None,
-                    ..Default::default()
-                });
-
-                // CSS hover tooltip: a hidden label drawn immediately
-                // after the bar, revealed via the adjacent-sibling rule
-                // `.ct-trigger:hover + .ct-tip`. Works in any browser.
-                if tooltip {
-                    c1.text_unmeasured(Text {
-                        text: tooltip_text,
-                        class: Some("ct-tip".to_string()),
-                        font_weight: self.tooltip.font.weight.clone(),
-                        font_family: Some(self.font_family.clone()),
-                        font_color: Some(self.tooltip_font_color(self.series.label.font.color)),
-                        font_size: Some(self.tooltip_font_size(self.series.label.font.size)),
-                        x: Some(left + half_bar_width),
-                        y: Some(y_top),
-                        dy: Some(-6.0),
-                        text_anchor: Some("middle".to_string()),
+                let head_r = (bar_width / 2.0).clamp(3.0, 6.0);
+                if bar_style == BarStyle::Lollipop {
+                    let cx = left + half_bar_width;
+                    c1.line(Line {
+                        color: Some(point_color),
+                        left: cx,
+                        top: y_base,
+                        right: cx,
+                        bottom: y_end,
+                        stroke_width: 2.0_f32.min(bar_width),
+                        stroke_dash_array: None,
+                    });
+                    self.render_bar_dot(
+                        &mut c1,
+                        cx,
+                        y_end,
+                        head_r,
+                        point_color,
+                        if tooltip { Some(tooltip_text) } else { None },
+                        dataset,
+                    );
+                } else {
+                    c1.rect(Rect {
+                        fill,
+                        left,
+                        top: y_top,
+                        width: bar_width,
+                        height: bar_height,
+                        rx: radius,
+                        ry: radius,
+                        class: bar_class,
+                        style: anim_style,
+                        // Native <title> for accessibility / screen readers.
+                        title: if tooltip {
+                            Some(tooltip_text.clone())
+                        } else {
+                            None
+                        },
+                        dataset,
+                        color: None,
+                        stroke_width: None,
                         ..Default::default()
                     });
+
+                    // CSS hover tooltip: a hidden label drawn immediately
+                    // after the bar, revealed via the adjacent-sibling rule
+                    // `.ct-trigger:hover + .ct-tip`. Works in any browser.
+                    if tooltip {
+                        c1.text_unmeasured(Text {
+                            text: tooltip_text,
+                            class: Some("ct-tip".to_string()),
+                            font_weight: self.tooltip.font.weight.clone(),
+                            font_family: Some(self.font_family.clone()),
+                            font_color: Some(self.tooltip_font_color(self.series.label.font.color)),
+                            font_size: Some(self.tooltip_font_size(self.series.label.font.size)),
+                            x: Some(left + half_bar_width),
+                            y: Some(y_top),
+                            dy: Some(-6.0),
+                            text_anchor: Some("middle".to_string()),
+                            ..Default::default()
+                        });
+                    }
                 }
 
                 // Update stack accumulator after rendering this bar segment.
@@ -2315,7 +2924,13 @@ impl ChartBase {
                     // inverse axis the bar hangs down from its base, and the
                     // label goes below its end instead of into it.
                     let font_size = self.series.label.font.size;
-                    let label_y = if label_inside {
+                    let label_y = if bar_style == BarStyle::Lollipop {
+                        if y_end > y_base {
+                            y_end + font_size + 12.0 + head_r
+                        } else {
+                            y_end - head_r
+                        }
+                    } else if label_inside {
                         y_top + bar_height / 2.0 + font_size * 0.35 + 8.0
                     } else if y_axis_values.inverse && value >= 0.0 {
                         y_end + font_size + 12.0
@@ -2334,10 +2949,7 @@ impl ChartBase {
         }
         // The error bars, over every bar, in a color that shows on them.
         let cap = (bar_width / 4.0).clamp(2.0, 6.0);
-        for (x, low, high, width) in error_bars {
-            let stroke = (self.series.label.font.color, width);
-            render_error_bar(&mut c1, x, (low, high), cap, stroke);
-        }
+        self.render_bar_error_bars(&mut c1, &error_bars, cap);
         series_labels_list
     }
     /// Renders the line widget for canvas.
@@ -2872,4 +3484,266 @@ impl ChartBase {
         }
         series_labels_list
     }
+}
+
+fn relax_end_labels(ys: &mut [(usize, f32)], min_step: f32, top_bound: f32, bottom_bound: f32) {
+    if ys.len() <= 1 {
+        return;
+    }
+    let bottom = bottom_bound.max(top_bound);
+    ys.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    for item in ys.iter_mut() {
+        item.1 = item.1.clamp(top_bound, bottom);
+    }
+    for _ in 0..16 {
+        let mut moved = false;
+        for m in 1..ys.len() {
+            if ys[m].1 < ys[m - 1].1 + min_step {
+                let mid = 0.5 * (ys[m - 1].1 + ys[m].1);
+                ys[m - 1].1 = mid - 0.5 * min_step;
+                ys[m].1 = mid + 0.5 * min_step;
+                moved = true;
+            }
+        }
+        if ys[0].1 < top_bound {
+            ys[0].1 = top_bound;
+            for m in 1..ys.len() {
+                let floor = ys[m - 1].1 + min_step;
+                if ys[m].1 < floor {
+                    ys[m].1 = floor;
+                }
+            }
+            moved = true;
+        }
+        let last = ys.len() - 1;
+        if ys[last].1 > bottom {
+            ys[last].1 = bottom;
+            for m in (0..last).rev() {
+                let ceil = ys[m + 1].1 - min_step;
+                if ys[m].1 > ceil {
+                    ys[m].1 = ceil;
+                }
+            }
+            moved = true;
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+/// Returns `true` if `url` uses a safe scheme (`http:`, `https:`, `mailto:`) or
+/// is a relative URL without an explicit scheme. Rejects `javascript:`, `data:`,
+/// `vbscript:`, control characters, etc.
+#[allow(dead_code)]
+pub(crate) fn is_safe_link_url(url: &str) -> bool {
+    let s = url.trim();
+    if s.is_empty() || s.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        return true;
+    }
+    if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with('#') {
+        return true;
+    }
+    // Any `:` before the first `/`, `?`, or `#` denotes a URL scheme.
+    let prefix = s.split(['/', '?', '#']).next().unwrap_or(s);
+    !prefix.contains(':')
+}
+
+/// Populates a [`TitleConfig`] from prefixed keys (`title_*` or `sub_title_*`)
+/// in a parsed JSON chart payload.
+#[allow(dead_code)]
+pub(crate) fn apply_title_json(value: &serde_json::Value, prefix: &str, target: &mut TitleConfig) {
+    if let Some(t) = get_string_from_value(value, &format!("{prefix}_text")) {
+        target.text = t;
+    }
+    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_font_size")) {
+        target.font.size = v;
+    }
+    if let Some(v) = get_color_from_value(value, &format!("{prefix}_font_color")) {
+        target.font.color = v;
+    }
+    if let Some(v) = get_string_from_value(value, &format!("{prefix}_font_weight")) {
+        target.font.weight = Some(v);
+    }
+    if let Some(v) = get_margin_from_value(value, &format!("{prefix}_margin")) {
+        target.margin = Some(v);
+    }
+    if let Some(v) = get_align_from_value(value, &format!("{prefix}_align")) {
+        target.align = v;
+    }
+    if let Some(v) = get_f32_from_value(value, &format!("{prefix}_height")) {
+        target.height = v;
+    }
+}
+
+#[allow(dead_code)]
+fn diagram_title_row_height(cfg: &TitleConfig, theme_cfg: &TitleConfig, min_height: f32) -> f32 {
+    if cfg.height > 0.0 {
+        cfg.height
+    } else {
+        theme_cfg.height.max(min_height)
+    }
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+fn draw_diagram_title_row(
+    canvas: &mut Canvas,
+    text: &str,
+    cfg: &TitleConfig,
+    theme_cfg: &TitleConfig,
+    min_height: f32,
+    font_family: &str,
+    margin_left: f32,
+    inner_w: f32,
+    cursor_y: f32,
+) -> f32 {
+    let m = cfg.margin.unwrap_or_default();
+    let size = if cfg.font.size > 0.0 {
+        cfg.font.size
+    } else {
+        theme_cfg.font.size
+    };
+    let color = if !cfg.font.color.is_zero() {
+        cfg.font.color
+    } else {
+        theme_cfg.font.color
+    };
+    let weight = cfg
+        .font
+        .weight
+        .clone()
+        .or_else(|| theme_cfg.font.weight.clone());
+    let row_h = diagram_title_row_height(cfg, theme_cfg, min_height);
+    let clipped = text_ellipsis(
+        font_family,
+        size,
+        text,
+        (inner_w - m.left - m.right).max(20.0),
+    );
+    let text_w = measure_text_width_family(font_family, size, &clipped)
+        .map(|b| b.width())
+        .unwrap_or_default();
+    let align_x = match cfg.align {
+        Align::Center => (inner_w - text_w) * 0.5,
+        Align::Right => (inner_w - text_w).max(0.0),
+        Align::Left => 0.0,
+    };
+    canvas.text_unmeasured(Text {
+        text: clipped,
+        font_family: Some(font_family.to_string()),
+        font_size: Some(size),
+        font_color: Some(color),
+        font_weight: weight,
+        x: Some(margin_left + m.left + align_x),
+        y: Some(cursor_y + m.top + row_h * 0.5),
+        dominant_baseline: Some("central".to_string()),
+        ..Default::default()
+    });
+    cursor_y + m.top + row_h + m.bottom
+}
+
+/// Computes the vertical space occupied by the diagram title and subtitle.
+#[allow(dead_code)]
+pub(crate) fn compute_diagram_header_height(
+    base: &ChartBase,
+    title_text: Option<&str>,
+    theme: &Theme,
+) -> f32 {
+    let mut h = 0.0_f32;
+    if let Some(t) = title_text
+        && !t.is_empty()
+    {
+        let m = base.title.margin.unwrap_or_default();
+        h += m.top + diagram_title_row_height(&base.title, &theme.title, 30.0) + m.bottom;
+    }
+    if !base.sub_title.text.is_empty() {
+        let m = base.sub_title.margin.unwrap_or_default();
+        h += m.top + diagram_title_row_height(&base.sub_title, &theme.sub_title, 20.0) + m.bottom;
+    }
+    h
+}
+
+/// Renders the diagram title and subtitle header onto `canvas`.
+#[allow(dead_code)]
+pub(crate) fn draw_diagram_header(
+    canvas: &mut Canvas,
+    base: &ChartBase,
+    font_family: &str,
+    title_text: Option<&str>,
+    theme: &Theme,
+    content_w: f32,
+) {
+    let inner_w = (content_w - base.margin.left - base.margin.right).max(40.0);
+    let mut cursor_y = base.margin.top;
+
+    if let Some(t) = title_text
+        && !t.is_empty()
+    {
+        cursor_y = draw_diagram_title_row(
+            canvas,
+            t,
+            &base.title,
+            &theme.title,
+            30.0,
+            font_family,
+            base.margin.left,
+            inner_w,
+            cursor_y,
+        );
+    }
+
+    if !base.sub_title.text.is_empty() {
+        draw_diagram_title_row(
+            canvas,
+            &base.sub_title.text,
+            &base.sub_title,
+            &theme.sub_title,
+            20.0,
+            font_family,
+            base.margin.left,
+            inner_w,
+            cursor_y,
+        );
+    }
+}
+
+/// Creates a diagram canvas with optional uniform/stretch `viewBox` scaling
+/// and overlay texts.
+#[allow(dead_code)]
+pub(crate) fn create_scaled_diagram_canvas(
+    base: &ChartBase,
+    content_w: f32,
+    content_h: f32,
+) -> (Canvas, f32, f32) {
+    let cw = content_w.max(1.0);
+    let ch = content_h.max(1.0);
+    let req_w = base.width;
+    let req_h = base.height;
+
+    let (out_w, out_h, view_box) = match (req_w > 0.0, req_h > 0.0) {
+        (false, false) => (cw, ch, None),
+        (true, false) => (req_w, (ch * (req_w / cw)).max(1.0), Some((cw, ch))),
+        (false, true) => ((cw * (req_h / ch)).max(1.0), req_h, Some((cw, ch))),
+        (true, true) => (req_w, req_h, Some((cw, ch))),
+    };
+
+    let mut canvas = Canvas::new_width_xy(out_w, out_h, base.x, base.y);
+    canvas.compact = base.compact;
+    canvas.sketch = base.sketch.clone();
+    canvas.view_box = view_box;
+    let texts: &[TextConfig] = &base.texts;
+    if !texts.is_empty() {
+        canvas.set_texts(overlay_texts(
+            texts,
+            &base.font_family,
+            base.sub_title.font.color,
+        ));
+    }
+    (canvas, out_w, out_h)
 }
