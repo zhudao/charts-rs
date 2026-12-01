@@ -397,3 +397,234 @@ fn multi_chart_grid_keeps_explicit_positions() {
     assert_eq!(boxes[0].1, boxes[2].1);
     assert!(boxes[2].0 > boxes[0].0);
 }
+
+#[test]
+fn multi_chart_grid_recomputes_narrowed_timeline_height() {
+    let make_long_timeline = || {
+        let mut tl = charts_rs::TimelineChart::new(vec![
+            (
+                "Q1",
+                vec![
+                    "Ship multi-region failover across all production clusters before the end of quarter",
+                    "Complete SOC2 Type II external security audit and publish compliance report",
+                ],
+            )
+                .into(),
+            (
+                "Q2",
+                vec!["Roll out zero-downtime schema migration pipeline across shards"],
+            )
+                .into(),
+        ]);
+        tl.event_max_lines = 4;
+        tl
+    };
+
+    let auto_tl = make_long_timeline();
+    let wide_h = auto_tl.natural_height();
+    let mut expected_narrow = make_long_timeline();
+    expected_narrow.width = 280.0;
+    let narrow_h = expected_narrow.natural_height();
+    assert!(
+        narrow_h > wide_h,
+        "expected narrowed width to wrap taller: wide={wide_h}, narrow={narrow_h}"
+    );
+
+    let mut custom_tl = make_long_timeline();
+    custom_tl.height = 175.0;
+
+    let mut multi = MultiChart::new();
+    multi.width = Some(600.0);
+    multi.columns = 2;
+    multi.row_gap = Some(20.0);
+    multi.column_gap = Some(20.0);
+    multi.add(ChildChart::Timeline(auto_tl, None));
+    multi.add(ChildChart::Timeline(custom_tl, None));
+    multi.add(ChildChart::Bar(
+        charts_rs::BarChart::new(
+            vec![("S", vec![10.0, 20.0]).into()],
+            vec!["A".into(), "B".into()],
+        ),
+        None,
+    ));
+
+    let svg = multi.svg().unwrap();
+    let boxes = child_svgs(&svg);
+    assert_eq!(3, boxes.len());
+    assert!((boxes[0].2 - 280.0).abs() < 0.1, "{boxes:?}");
+    assert!(
+        (boxes[0].3 - narrow_h).abs() < 0.5,
+        "expected recomputed height {narrow_h}, got {}",
+        boxes[0].3
+    );
+    // Custom height override must be preserved instead of recomputed.
+    assert!((boxes[1].3 - 175.0).abs() < 0.5, "{boxes:?}");
+    // Second row must start below the tallest recomputed row 1 child + gap.
+    assert!(
+        boxes[2].1 >= boxes[0].1 + boxes[0].3 + 20.0 - 0.5,
+        "row 2 overlapped row 1: {boxes:?}"
+    );
+}
+
+#[test]
+fn multi_chart_rejects_non_positive_or_non_finite_width() {
+    for bad in ["0", "-10"] {
+        let json = format!(r#"{{"width": {bad}, "child_charts": []}}"#);
+        let err = MultiChart::from_json(&json).unwrap_err();
+        assert!(
+            matches!(err, charts_rs::Error::Params { .. }),
+            "expected Params error for width={bad}, got {err:?}"
+        );
+    }
+
+    for bad in [0.0_f32, -5.0, f32::NAN, f32::INFINITY] {
+        let mut multi = MultiChart::new();
+        multi.width = Some(bad);
+        let err = multi.svg().unwrap_err();
+        assert!(
+            matches!(err, charts_rs::Error::Params { .. }),
+            "expected Params error for width={bad}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn multi_chart_grid_dark_theme_fills_background() {
+    for (theme, expected_bg) in [("dark", "#100C2A"), ("grafana", "#1F1D1D")] {
+        let json = format!(
+            r#"{{
+                "theme": "{theme}",
+                "columns": 2,
+                "width": 640,
+                "row_gap": 16,
+                "column_gap": 16,
+                "child_charts": [
+                    {{"type": "stat", "items": [{{"label": "A", "value": 10}}]}},
+                    {{"type": "stat", "items": [{{"label": "B", "value": 20}}]}},
+                    {{"type": "bar", "x_axis_data": ["X", "Y"], "series_list": [{{"name": "S", "data": [1, 2]}}]}}
+                ]
+            }}"#
+        );
+        let svg = MultiChart::from_json(&json).unwrap().svg().unwrap();
+        let prefix: String = svg.lines().take(3).collect::<Vec<_>>().join("\n");
+        assert!(
+            prefix.contains(&format!("fill=\"{expected_bg}\"")),
+            "expected outer theme background {expected_bg} for {theme}: {prefix}"
+        );
+    }
+
+    let explicit = MultiChart::from_json(
+        r##"{
+            "theme": "dark",
+            "background_color": "#112233",
+            "columns": 2,
+            "width": 640,
+            "child_charts": [
+                {"type": "stat", "items": [{"label": "A", "value": 10}]}
+            ]
+        }"##,
+    )
+    .unwrap()
+    .svg()
+    .unwrap();
+    let prefix: String = explicit.lines().take(3).collect::<Vec<_>>().join("\n");
+    assert!(prefix.contains("fill=\"#112233\""), "{prefix}");
+}
+
+#[cfg(feature = "dot")]
+#[test]
+fn multi_chart_grid_omitted_width_measures_auto_dot_child() {
+    fn root_width(svg: &str) -> f32 {
+        let tag = svg.split("<svg").nth(1).unwrap().split('>').next().unwrap();
+        let start = tag.find(" width=\"").unwrap() + 8;
+        let end = start + tag[start..].find('"').unwrap();
+        tag[start..end].parse().unwrap()
+    }
+
+    let dot_src = "digraph G {\n  rankdir=LR;\n  Client -> Gateway -> Auth -> Database;\n}";
+    let expected_dot = charts_rs::DotChart::new(dot_src).svg().unwrap();
+    let expected_dot_w = root_width(&expected_dot);
+    assert!(
+        expected_dot_w > 150.0,
+        "expected auto dot width > 150, got {expected_dot_w}"
+    );
+
+    let json = r#"{
+        "columns": 2,
+        "column_gap": 16,
+        "child_charts": [
+            {
+                "type": "dot",
+                "source": "digraph G {\n  rankdir=LR;\n  Client -> Gateway -> Auth -> Database;\n}"
+            },
+            {
+                "type": "dot",
+                "source": "digraph B {\n  X -> Y;\n}"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    let total_w = root_width(&svg);
+    let boxes = child_svgs(&svg);
+    assert_eq!(2, boxes.len(), "{svg}");
+    assert!(
+        (boxes[0].2 - expected_dot_w).abs() < 1.0,
+        "auto-sized dot child collapsed: got {}, expected {expected_dot_w}\n{svg}",
+        boxes[0].2
+    );
+    assert!(
+        total_w >= expected_dot_w * 2.0 + 16.0,
+        "multi chart total width collapsed: total_w={total_w}, expected_dot_w={expected_dot_w}\n{svg}"
+    );
+    assert!(boxes[1].0 > boxes[0].0 + boxes[0].2, "{boxes:?}");
+}
+
+#[cfg(feature = "mermaid")]
+#[test]
+fn multi_chart_grid_omitted_width_measures_auto_mermaid_child() {
+    fn root_width(svg: &str) -> f32 {
+        let tag = svg.split("<svg").nth(1).unwrap().split('>').next().unwrap();
+        let start = tag.find(" width=\"").unwrap() + 8;
+        let end = start + tag[start..].find('"').unwrap();
+        tag[start..end].parse().unwrap()
+    }
+
+    let mm_src = "flowchart LR\n  Client --> Gateway --> Service --> Store";
+    let expected_mm = charts_rs::MermaidChart::new(mm_src).svg().unwrap();
+    let expected_mm_w = root_width(&expected_mm);
+    assert!(
+        expected_mm_w > 150.0,
+        "expected auto mermaid width > 150, got {expected_mm_w}"
+    );
+
+    let mut multi = MultiChart::new();
+    multi.columns = 2;
+    multi.column_gap = Some(12.0);
+    multi.add_with_span(
+        ChildChart::Mermaid(charts_rs::MermaidChart::new(mm_src), None),
+        2,
+        1,
+    );
+    multi.add(ChildChart::Mermaid(
+        charts_rs::MermaidChart::new("flowchart TD\n  A --> B"),
+        None,
+    ));
+
+    let svg = multi.svg().unwrap();
+    let total_w = root_width(&svg);
+    let boxes = child_svgs(&svg);
+    assert_eq!(2, boxes.len(), "{svg}");
+    assert!(
+        (boxes[0].2 - expected_mm_w).abs() < 1.0,
+        "col_span=2 auto mermaid child collapsed: got {}, expected {expected_mm_w}\n{svg}",
+        boxes[0].2
+    );
+    assert!(
+        total_w >= expected_mm_w + 19.0,
+        "multi chart total width collapsed: total_w={total_w}, expected_mm_w={expected_mm_w}\n{svg}"
+    );
+    assert!(
+        boxes[1].2 > 100.0,
+        "row 2 mermaid child collapsed: {boxes:?}"
+    );
+}

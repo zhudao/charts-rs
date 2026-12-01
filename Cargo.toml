@@ -1,6 +1,6 @@
 [package]
 name = "charts-rs"
-version = "2.4.1"
+version = "2.5.0"
 authors = ["Tree Xie <tree.xie@outlook.com>"]
 edition = "2024"
 categories = ["multimedia::images"]
@@ -15,16 +15,19 @@ exclude = [
     "Cargo.lock",
     # Of use in the repository only.
     ".github/*",
+    "scripts/*",
     "AGENTS.md",
     "Makefile",
     "cliff.toml",
     # Pages of pictures, which are in `asset` and not in the package.
     "theme.md",
     "docs/gallery.md",
-    # Implementation plan and Mermaid contributor docs.
+    # Implementation plans, roadmap, and Mermaid contributor docs.
     "docs/mcp-plan.md",
+    "docs/mermaid-beautify-plan.md",
     "docs/mermaid-design.md",
     "docs/mermaid-issues.md",
+    "docs/roadmap.md",
     # Concatenated LLM bundle (duplicates docs/guide.md and docs/json.md).
     "llms-full.txt",
 ]

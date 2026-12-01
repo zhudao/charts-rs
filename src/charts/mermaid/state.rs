@@ -29,8 +29,8 @@ use super::layout::{
 use super::preprocess::{Direction, SourceLine};
 use super::style::{EDGE_STROKE_WIDTH, NODE_STROKE_WIDTH, SUBGRAPH_RADIUS, SUBGRAPH_STROKE_WIDTH};
 use super::style::{
-    StyleDirective, StyleProps, resolve_style, split_inline_classes, try_parse_style_directive,
-    unquote_text,
+    StyleDirective, StyleProps, ensure_readable_text, resolve_style, split_inline_classes,
+    try_parse_style_directive, unquote_text,
 };
 use super::text::{FormattedText, draw_multiline_text, format_and_measure};
 use super::{ClickLink, MermaidChart, maybe_open_link, parse_click_link};
@@ -54,6 +54,7 @@ struct StateNode {
     kind: StateKind,
     subgraph: Option<usize>,
     attach_to: Option<(usize, NoteSide)>,
+    attach_to_sg: Option<(usize, NoteSide)>,
     classes: Vec<String>,
     inline_style: StyleProps,
 }
@@ -140,6 +141,7 @@ impl ParsedStateDiagram {
                 kind: StateKind::Regular,
                 subgraph: current_sg,
                 attach_to: None,
+                attach_to_sg: None,
                 classes: Vec::new(),
                 inline_style: StyleProps::default(),
             });
@@ -194,11 +196,41 @@ impl ParsedStateDiagram {
             },
             subgraph: current_sg,
             attach_to: None,
+            attach_to_sg: None,
             classes: Vec::new(),
             inline_style: StyleProps::default(),
         });
         map.insert(current_sg, idx);
         idx
+    }
+
+    fn push_note_node(
+        &mut self,
+        body: String,
+        subgraph: Option<usize>,
+        attach_to: Option<(usize, NoteSide)>,
+        attach_to_sg: Option<(usize, NoteSide)>,
+    ) {
+        let note_idx = self.nodes.len();
+        self.nodes.push(StateNode {
+            id: format!("__note_{note_idx}"),
+            label: Some(body),
+            descriptions: Vec::new(),
+            kind: StateKind::Note,
+            subgraph,
+            attach_to,
+            attach_to_sg,
+            classes: Vec::new(),
+            inline_style: StyleProps::default(),
+        });
+    }
+
+    fn resolve_subgraph(&self, raw_id: &str) -> Option<usize> {
+        let (clean, _) = split_inline_classes(raw_id);
+        self.subgraph_map
+            .get(clean)
+            .copied()
+            .or_else(|| self.subgraph_map.get(&unquote_text(clean)).copied())
     }
 
     fn resolve_endpoint(
@@ -225,25 +257,21 @@ impl ParsedStateDiagram {
 }
 
 fn find_transition_op(line: &str) -> Option<(usize, usize)> {
-    let bytes = line.as_bytes();
     let mut in_quotes = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
         if in_quotes {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
                 in_quotes = false;
             }
-            i += 1;
             continue;
         }
-        if b == b'"' {
+        if ch == '"' {
             in_quotes = true;
-            i += 1;
             continue;
         }
         if line[i..].starts_with("-->") {
@@ -252,38 +280,32 @@ fn find_transition_op(line: &str) -> Option<(usize, usize)> {
         if line[i..].starts_with("->") {
             return Some((i, 2));
         }
-        i += 1;
     }
     None
 }
 
 fn split_label_colon(raw: &str) -> (&str, Option<&str>) {
-    let bytes = raw.as_bytes();
     let mut in_quotes = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut escaped = false;
+    for (i, ch) in raw.char_indices() {
         if in_quotes {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
                 in_quotes = false;
             }
-            i += 1;
             continue;
         }
-        if b == b'"' {
+        if ch == '"' {
             in_quotes = true;
-            i += 1;
             continue;
         }
         // Treat `:` as separator only when not part of `:::`.
-        if b == b':' && !raw[i..].starts_with(":::") {
+        if ch == ':' && !raw[i..].starts_with(":::") {
             return (raw[..i].trim(), Some(raw[i + 1..].trim()));
         }
-        i += 1;
     }
     (raw.trim(), None)
 }
@@ -316,36 +338,32 @@ fn parse_composite_header(raw: &str, line_no: usize) -> Result<(String, String)>
 }
 
 fn split_as_keyword(input: &str) -> Option<(&str, &str)> {
-    let bytes = input.as_bytes();
     let mut in_quotes = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut escaped = false;
+    for (i, ch) in input.char_indices() {
         if in_quotes {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
                 in_quotes = false;
             }
-            i += 1;
             continue;
         }
-        if b == b'"' {
+        if ch == '"' {
             in_quotes = true;
-            i += 1;
             continue;
         }
         if i > 0
             && input[..i].ends_with(char::is_whitespace)
-            && input[i..].len() >= 3
-            && input[i..i + 2].eq_ignore_ascii_case("as")
+            && input[i..]
+                .get(..2)
+                .is_some_and(|kw| kw.eq_ignore_ascii_case("as"))
             && input[i + 2..].starts_with(char::is_whitespace)
         {
             return Some((input[..i].trim(), input[i + 2..].trim()));
         }
-        i += 1;
     }
     None
 }
@@ -376,6 +394,13 @@ struct PendingTransition {
     sg_at_stmt: Option<usize>,
 }
 
+struct PendingNote {
+    side: NoteSide,
+    target_raw: String,
+    body: String,
+    sg_at_stmt: Option<usize>,
+}
+
 enum PendingStyle {
     ClassAssign {
         ids: Vec<String>,
@@ -389,10 +414,82 @@ enum PendingStyle {
     },
 }
 
+fn collect_composite_ids(lines: &[SourceLine]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let mut in_note = false;
+    let mut in_acc_descr = false;
+    for sl in lines {
+        let trimmed = sl.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_note {
+            if trimmed.eq_ignore_ascii_case("end note") {
+                in_note = false;
+            }
+            continue;
+        }
+        if in_acc_descr {
+            if trimmed.contains('}') {
+                in_acc_descr = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("accDescr") {
+            if trimmed.contains('{') && !trimmed.contains('}') {
+                in_acc_descr = true;
+            }
+            continue;
+        }
+        if let Some((_, _, body_opt)) = parse_note_header(trimmed) {
+            if body_opt.is_none() {
+                in_note = true;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("state")
+            && rest.starts_with(char::is_whitespace)
+            && let Some(before_brace) = rest.trim().strip_suffix('{')
+            && let Ok((id, _)) = parse_composite_header(before_brace, sl.line_no)
+        {
+            ids.insert(id);
+        }
+    }
+    ids
+}
+
+fn record_note_stmt(
+    st: &mut ParsedStateDiagram,
+    composite_ids: &HashSet<String>,
+    pending_notes: &mut Vec<PendingNote>,
+    side: NoteSide,
+    target_raw: &str,
+    body: String,
+    current_sg: Option<usize>,
+) {
+    let (clean_target, _) = split_inline_classes(target_raw);
+    let is_composite =
+        composite_ids.contains(clean_target) || composite_ids.contains(&unquote_text(clean_target));
+    if is_composite {
+        pending_notes.push(PendingNote {
+            side,
+            target_raw: target_raw.to_string(),
+            body,
+            sg_at_stmt: current_sg,
+        });
+    } else {
+        let target_idx = st.ensure_state(target_raw, None, None, current_sg);
+        let note_sg = st.nodes[target_idx].subgraph;
+        st.push_note_node(body, note_sg, Some((target_idx, side)), None);
+    }
+}
+
 fn parse_state_diagram(lines: &[SourceLine]) -> Result<ParsedStateDiagram> {
+    let composite_ids = collect_composite_ids(lines);
     let mut st = ParsedStateDiagram::new();
     let mut frames: Vec<CompositeFrame> = Vec::new();
     let mut pending_note: Option<(NoteSide, String, usize, Vec<String>)> = None;
+    let mut pending_notes: Vec<PendingNote> = Vec::new();
     let mut pending_transitions: Vec<PendingTransition> = Vec::new();
     let mut pending_styles: Vec<PendingStyle> = Vec::new();
     let mut in_acc_descr_block = false;
@@ -406,20 +503,15 @@ fn parse_state_diagram(lines: &[SourceLine]) -> Result<ParsedStateDiagram> {
         if let Some((side, target_raw, start_line, mut note_lines)) = pending_note.take() {
             if trimmed.eq_ignore_ascii_case("end note") {
                 let current_sg = frames.last().map(|f| f.active_sg);
-                let target_idx = st.ensure_state(&target_raw, None, None, current_sg);
-                let note_sg = st.nodes[target_idx].subgraph;
-                let note_idx = st.nodes.len();
-                let note_text = note_lines.join("\n");
-                st.nodes.push(StateNode {
-                    id: format!("__note_{note_idx}"),
-                    label: Some(note_text),
-                    descriptions: Vec::new(),
-                    kind: StateKind::Note,
-                    subgraph: note_sg,
-                    attach_to: Some((target_idx, side)),
-                    classes: Vec::new(),
-                    inline_style: StyleProps::default(),
-                });
+                record_note_stmt(
+                    &mut st,
+                    &composite_ids,
+                    &mut pending_notes,
+                    side,
+                    &target_raw,
+                    note_lines.join("\n"),
+                    current_sg,
+                );
             } else {
                 note_lines.push(sl.text.trim().to_string());
                 pending_note = Some((side, target_raw, start_line, note_lines));
@@ -566,19 +658,15 @@ fn parse_state_diagram(lines: &[SourceLine]) -> Result<ParsedStateDiagram> {
 
         if let Some((side, target_raw, body_opt)) = parse_note_header(trimmed) {
             if let Some(body) = body_opt {
-                let target_idx = st.ensure_state(target_raw, None, None, current_sg);
-                let note_sg = st.nodes[target_idx].subgraph;
-                let note_idx = st.nodes.len();
-                st.nodes.push(StateNode {
-                    id: format!("__note_{note_idx}"),
-                    label: Some(unquote_text(body)),
-                    descriptions: Vec::new(),
-                    kind: StateKind::Note,
-                    subgraph: note_sg,
-                    attach_to: Some((target_idx, side)),
-                    classes: Vec::new(),
-                    inline_style: StyleProps::default(),
-                });
+                record_note_stmt(
+                    &mut st,
+                    &composite_ids,
+                    &mut pending_notes,
+                    side,
+                    target_raw,
+                    unquote_text(body),
+                    current_sg,
+                );
             } else {
                 pending_note = Some((side, target_raw.to_string(), sl.line_no, Vec::new()));
             }
@@ -768,6 +856,20 @@ fn parse_state_diagram(lines: &[SourceLine]) -> Result<ParsedStateDiagram> {
             }
         }
     }
+    for pn in pending_notes {
+        if let Some(sg_idx) = st.resolve_subgraph(&pn.target_raw) {
+            st.push_note_node(
+                pn.body,
+                st.subgraphs[sg_idx].parent,
+                None,
+                Some((sg_idx, pn.side)),
+            );
+        } else {
+            let target_idx = st.ensure_state(&pn.target_raw, None, None, pn.sg_at_stmt);
+            let note_sg = st.nodes[target_idx].subgraph;
+            st.push_note_node(pn.body, note_sg, Some((target_idx, pn.side)), None);
+        }
+    }
 
     Ok(st)
 }
@@ -801,6 +903,101 @@ fn in_subgraph_tree(
     false
 }
 
+fn pick_composite_note_anchor(
+    st: &ParsedStateDiagram,
+    sg_idx: usize,
+    side: NoteSide,
+) -> Option<usize> {
+    let mut regions: Vec<(usize, usize)> = st
+        .subgraphs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.parent == Some(sg_idx) && s.concurrent_region)
+        .map(|(i, s)| (s.region_index, i))
+        .collect();
+    regions.sort_by_key(|r| r.0);
+    let preferred_scope = match side {
+        NoteSide::Left => regions.first().map(|r| r.1).unwrap_or(sg_idx),
+        NoteSide::Right => regions.last().map(|r| r.1).unwrap_or(sg_idx),
+    };
+
+    let collect = |scope: usize| -> Vec<usize> {
+        st.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.kind != StateKind::Note && in_subgraph_tree(&st.subgraphs, n.subgraph, scope)
+            })
+            .map(|(u, _)| u)
+            .collect()
+    };
+    let mut candidates = collect(preferred_scope);
+    if candidates.is_empty() && preferred_scope != sg_idx {
+        candidates = collect(sg_idx);
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let regular: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&u| {
+            let n = &st.nodes[u];
+            !n.id.starts_with("__sg_anchor_")
+                && !matches!(n.kind, StateKind::Start | StateKind::End)
+        })
+        .collect();
+    let pool = if !regular.is_empty() {
+        regular
+    } else {
+        let non_anchor: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&u| !st.nodes[u].id.starts_with("__sg_anchor_"))
+            .collect();
+        if !non_anchor.is_empty() {
+            non_anchor
+        } else {
+            candidates
+        }
+    };
+    match side {
+        NoteSide::Left => pool.first().copied(),
+        NoteSide::Right => pool.last().copied(),
+    }
+}
+
+fn pick_outer_member_on_side(
+    st: &ParsedStateDiagram,
+    layout: &super::layout::LayeredLayout,
+    sg_idx: usize,
+    side: NoteSide,
+    is_horizontal: bool,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    let mut fallback: Option<(usize, f32)> = None;
+    for (u, n) in st.nodes.iter().enumerate() {
+        if n.kind == StateKind::Note || !in_subgraph_tree(&st.subgraphs, n.subgraph, sg_idx) {
+            continue;
+        }
+        let p = layout.nodes[u];
+        let coord = if is_horizontal { p.cy } else { p.cx };
+        let better_than = |cur: f32, prev: f32| match side {
+            NoteSide::Left => cur < prev,
+            NoteSide::Right => cur > prev,
+        };
+        if fallback.is_none_or(|(_, prev)| better_than(coord, prev)) {
+            fallback = Some((u, coord));
+        }
+        if !n.id.starts_with("__sg_anchor_")
+            && best.is_none_or(|(_, prev)| better_than(coord, prev))
+        {
+            best = Some((u, coord));
+        }
+    }
+    best.or(fallback).map(|(u, _)| u)
+}
+
 pub(crate) fn render(
     chart: &MermaidChart,
     theme_name: &str,
@@ -827,10 +1024,24 @@ pub(crate) fn render(
                 kind: StateKind::Regular,
                 subgraph: Some(sg_idx),
                 attach_to: None,
+                attach_to_sg: None,
                 classes: Vec::new(),
                 inline_style: StyleProps::default(),
             });
         }
+    }
+
+    // Anchor notes targeting composite states onto a representative member of that composite.
+    let mut composite_note_anchors = Vec::new();
+    for (u, n) in st.nodes.iter().enumerate() {
+        if let Some((sg_idx, side)) = n.attach_to_sg
+            && let Some(rep) = pick_composite_note_anchor(&st, sg_idx, side)
+        {
+            composite_note_anchors.push((u, (rep, side)));
+        }
+    }
+    for (u, anchor) in composite_note_anchors {
+        st.nodes[u].attach_to = Some(anchor);
     }
 
     let (theme, palette) = chart.resolve_theme_and_palette(theme_name);
@@ -1040,7 +1251,7 @@ pub(crate) fn render(
         }
     }
 
-    let layout = sugiyama::layout(&LayeredGraph {
+    let mut graph = LayeredGraph {
         direction: st.direction,
         routing: EdgeRouting::Orthogonal,
         rank_sep_extra: 0.0,
@@ -1049,7 +1260,34 @@ pub(crate) fn render(
         edges: layout_edges,
         subgraphs: layout_subgraphs,
         same_rank_groups: vec![],
-    });
+    };
+    let mut layout = sugiyama::layout(&graph);
+    let mut relayout = false;
+    for (u, n) in st.nodes.iter().enumerate() {
+        let Some((sg_idx, side)) = n.attach_to_sg else {
+            continue;
+        };
+        let Some(b) = layout.subgraphs.get(sg_idx).copied() else {
+            continue;
+        };
+        if !b.visible {
+            continue;
+        }
+        let np = layout.nodes[u];
+        let inside_sg =
+            np.cx >= b.x && np.cx <= b.x + b.width && np.cy >= b.y && np.cy <= b.y + b.height;
+        if inside_sg
+            && let Some(better) =
+                pick_outer_member_on_side(&st, &layout, sg_idx, side, is_horizontal)
+            && graph.nodes[u].attach_to != Some((better, side))
+        {
+            graph.nodes[u].attach_to = Some((better, side));
+            relayout = true;
+        }
+    }
+    if relayout {
+        layout = sugiyama::layout(&graph);
+    }
 
     let title_text = if !chart.base.title.text.is_empty() {
         Some(chart.base.title.text.clone())
@@ -1057,7 +1295,8 @@ pub(crate) fn render(
         fm_title.map(str::to_string)
     };
     let header_h = super::compute_header_height(chart, title_text.as_deref(), &theme);
-    let content_w = (layout.width + chart.base.margin.left + chart.base.margin.right).max(1.0);
+    let (content_w, center_shift) =
+        super::compute_canvas_width(chart, title_text.as_deref(), &theme, layout.width);
     let content_h =
         (layout.height + header_h + chart.base.margin.top + chart.base.margin.bottom).max(1.0);
 
@@ -1075,7 +1314,7 @@ pub(crate) fn render(
     super::draw_header(&mut canvas, chart, title_text.as_deref(), &theme, content_w);
 
     let mut cc = canvas.child(super::super::util::Box {
-        left: chart.base.margin.left,
+        left: chart.base.margin.left + center_shift,
         top: chart.base.margin.top + header_h,
         right: chart.base.margin.right,
         bottom: chart.base.margin.bottom,
@@ -1113,7 +1352,13 @@ pub(crate) fn render(
             .inline_style
             .stroke_width
             .unwrap_or(SUBGRAPH_STROKE_WIDTH);
-        let text_color = sg.inline_style.color.unwrap_or(palette.muted_text);
+        let text_color = sg.inline_style.color.unwrap_or_else(|| {
+            if sg.inline_style.fill.is_some() || palette.subgraph_fill_override.is_some() {
+                ensure_readable_text(fill, palette.muted_text)
+            } else {
+                palette.muted_text
+            }
+        });
 
         cc.rect(Rect {
             left: b.x,
@@ -1200,12 +1445,36 @@ pub(crate) fn render(
 
     // 2. Dashed connector lines from attached `note` boxes to their target states.
     for (u, n) in st.nodes.iter().enumerate() {
-        if n.kind == StateKind::Note
-            && let Some((target, _)) = n.attach_to
+        if n.kind != StateKind::Note {
+            continue;
+        }
+        let np = layout.nodes[u];
+        let (nw, nh) = (measured[u].w, measured[u].h);
+        let endpoints = if let Some((sg_idx, _)) = n.attach_to_sg
+            && let Some(b) = layout.subgraphs.get(sg_idx)
+            && b.visible
         {
-            let np = layout.nodes[u];
+            let b_cx = b.x + b.width * 0.5;
+            let b_cy = b.y + b.height * 0.5;
+            let clamp_y = np
+                .cy
+                .clamp(b.y + 8.0, (b.y + b.height - 8.0).max(b.y + 8.0));
+            let clamp_x = np.cx.clamp(b.x + 8.0, (b.x + b.width - 8.0).max(b.x + 8.0));
+            let p1 = if !is_horizontal && np.cx > b.x + b.width {
+                Point::from((b.x + b.width, clamp_y))
+            } else if !is_horizontal && np.cx < b.x {
+                Point::from((b.x, clamp_y))
+            } else if is_horizontal && np.cy > b.y + b.height {
+                Point::from((clamp_x, b.y + b.height))
+            } else if is_horizontal && np.cy < b.y {
+                Point::from((clamp_x, b.y))
+            } else {
+                clip_point_to_rect(b_cx, b_cy, b.width, b.height, Point::from((np.cx, np.cy)))
+            };
+            let p0 = clip_point_to_rect(np.cx, np.cy, nw, nh, p1);
+            Some((p0, p1))
+        } else if let Some((target, _)) = n.attach_to {
             let tp = layout.nodes[target];
-            let (nw, nh) = (measured[u].w, measured[u].h);
             let (tw, th) = (measured[target].w, measured[target].h);
             let p0 = clip_point_to_rect(np.cx, np.cy, nw, nh, Point::from((tp.cx, tp.cy)));
             let p1 = clip_point_to_shape(
@@ -1216,6 +1485,11 @@ pub(crate) fn render(
                 th,
                 Point::from((np.cx, np.cy)),
             );
+            Some((p0, p1))
+        } else {
+            None
+        };
+        if let Some((p0, p1)) = endpoints {
             cc.line(Line {
                 color: Some(palette.note_stroke),
                 stroke_width: 1.2,

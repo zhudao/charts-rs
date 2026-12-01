@@ -51,7 +51,10 @@ fn replace_br(input: &str) -> String {
 }
 
 fn strip_keyword<'a>(text: &'a str, kw: &str) -> Option<&'a str> {
-    if text.len() >= kw.len() && text[..kw.len()].eq_ignore_ascii_case(kw) {
+    if text
+        .get(..kw.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(kw))
+    {
         let rest = &text[kw.len()..];
         if rest.is_empty() || rest.starts_with(char::is_whitespace) {
             return Some(rest);
@@ -142,6 +145,7 @@ pub(crate) fn render(
     apply_base_options(
         chart,
         &mut tl.base,
+        &mut [],
         title.as_deref(),
         (n as f32 * 150.0).clamp(640.0, 1600.0),
         1.0,

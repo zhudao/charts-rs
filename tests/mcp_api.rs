@@ -939,3 +939,128 @@ fn llms_txt_minimal_examples_validate_and_render() {
         assert!(parsed.contains(&t), "missing minimal example for `{t}`");
     }
 }
+
+#[test]
+fn multi_and_map_schema_fixes() {
+    use charts_rs::{SchemaLevel, chart_json_schema, chart_json_schema_with, validate_chart_json};
+
+    let ess = chart_json_schema_with("multi", SchemaLevel::Essential).unwrap();
+    let ess_props = ess["properties"].as_object().unwrap();
+    for key in ["columns", "row_gap", "column_gap"] {
+        assert!(ess_props.contains_key(key), "missing essential `{key}`");
+    }
+    let ess_child = ess_props["child_charts"]["items"]["properties"]
+        .as_object()
+        .unwrap();
+    for span in ["col_span", "row_span"] {
+        assert_eq!(ess_child[span]["type"], "integer", "{ess_child:?}");
+        assert_eq!(ess_child[span]["minimum"], 0, "{ess_child:?}");
+        assert_eq!(ess_child[span]["maximum"], 1000, "{ess_child:?}");
+    }
+
+    let full = chart_json_schema("multi").unwrap();
+    assert_eq!(full["properties"]["width"]["type"], "number", "{full:?}");
+    assert_eq!(
+        full["properties"]["width"]["exclusiveMinimum"], 0,
+        "{full:?}"
+    );
+    let full_child = full["properties"]["child_charts"]["items"]["properties"]
+        .as_object()
+        .unwrap();
+    for key in ["type", "col_span", "row_span", "x", "y"] {
+        assert!(full_child.contains_key(key), "missing full child `{key}`");
+    }
+    for span in ["col_span", "row_span"] {
+        assert_eq!(full_child[span]["type"], "integer", "{full_child:?}");
+        assert_eq!(full_child[span]["minimum"], 0, "{full_child:?}");
+        assert_eq!(full_child[span]["maximum"], 1000, "{full_child:?}");
+    }
+
+    // Span validation bounds match the schema (0..=1000).
+    for ok_span in [0, 1000] {
+        let issues = validate_chart_json(
+            "multi",
+            &serde_json::json!({
+                "columns": 2,
+                "child_charts": [{
+                    "type": "bar",
+                    "col_span": ok_span,
+                    "row_span": ok_span,
+                    "x_axis_data": ["A"],
+                    "series_list": [{"name": "S", "data": [1]}]
+                }]
+            }),
+        )
+        .unwrap();
+        assert!(issues.is_empty(), "span={ok_span}: {issues:?}");
+    }
+    for bad_span in [-1, 1001] {
+        let issues = validate_chart_json(
+            "multi",
+            &serde_json::json!({
+                "columns": 2,
+                "child_charts": [{
+                    "type": "bar",
+                    "col_span": bad_span,
+                    "row_span": bad_span,
+                    "x_axis_data": ["A"],
+                    "series_list": [{"name": "S", "data": [1]}]
+                }]
+            }),
+        )
+        .unwrap();
+        for span in ["col_span", "row_span"] {
+            let expected_path = format!("child_charts[0].{span}");
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.path == expected_path && i.code == "out_of_range"),
+                "bad_span={bad_span} {span}: {issues:?}"
+            );
+        }
+    }
+
+    for bad_w in [0, -50] {
+        let issues = validate_chart_json(
+            "multi",
+            &serde_json::json!({"width": bad_w, "child_charts": []}),
+        )
+        .unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == "width" && i.code == "out_of_range"),
+            "{bad_w}: {issues:?}"
+        );
+    }
+    assert!(
+        validate_chart_json(
+            "multi",
+            &serde_json::json!({"width": 600, "child_charts": []})
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    for bad_coord in [serde_json::json!([200, 10]), serde_json::json!([10, -95])] {
+        let issues = validate_chart_json(
+            "map",
+            &serde_json::json!({"points": [{"name": "Bad", "coord": bad_coord}]}),
+        )
+        .unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.starts_with("points[0].coord") && i.code == "out_of_range"),
+            "{bad_coord}: {issues:?}"
+        );
+    }
+    assert!(
+        validate_chart_json(
+            "map",
+            &serde_json::json!({"points": [{"name": "BJ", "coord": [116.4, 39.9]}]})
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
