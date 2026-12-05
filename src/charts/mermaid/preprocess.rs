@@ -16,6 +16,7 @@
 
 use super::super::error::{Error, Result};
 use super::super::theme::{THEME_DARK, THEME_LIGHT, THEME_WALDEN};
+use super::style::{StyleProps, parse_style_props, unquote_text};
 
 pub(crate) use super::super::layout::LayoutDirection as Direction;
 
@@ -46,6 +47,8 @@ pub(crate) enum DiagramKind {
     XyChart {
         horizontal: bool,
     },
+    #[cfg(feature = "c4")]
+    C4,
 }
 
 /// One non-empty preprocessed logical statement line with its 1-based source line number.
@@ -852,6 +855,21 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             };
             DiagramKind::XyChart { horizontal }
         }
+        "c4context" | "c4container" | "c4component" | "c4dynamic" | "c4deployment" => {
+            #[cfg(feature = "c4")]
+            {
+                DiagramKind::C4
+            }
+            #[cfg(not(feature = "c4"))]
+            {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!(
+                        "unsupported Mermaid C4 diagram `{keyword}`: C4 support is disabled in this build (enable the `c4` Cargo feature)"
+                    ),
+                });
+            }
+        }
         _ => {
             let hint = suggest_diagram_kind(keyword)
                 .map(|s| format!(" (did you mean `{s}`?)"))
@@ -1009,6 +1027,16 @@ fn suggest_diagram_kind(keyword: &str) -> Option<&'static str> {
         "block-beta",
         "architecture-beta",
         "xychart-beta",
+        #[cfg(feature = "c4")]
+        "C4Context",
+        #[cfg(feature = "c4")]
+        "C4Container",
+        #[cfg(feature = "c4")]
+        "C4Component",
+        #[cfg(feature = "c4")]
+        "C4Dynamic",
+        #[cfg(feature = "c4")]
+        "C4Deployment",
     ];
     let lower = keyword.to_ascii_lowercase();
     if lower.is_empty() {
@@ -1031,6 +1059,92 @@ fn suggest_diagram_kind(keyword: &str) -> Option<&'static str> {
         }
     }
     best.map(|(cand, _)| cand)
+}
+
+/// Shared `classDef`, `class` / `cssClass`, and `style` statements used across
+/// state, class and ER diagrams.
+pub(crate) enum StyleDirective {
+    ClassDef(String, StyleProps),
+    ClassAssign {
+        ids: Vec<String>,
+        classes: Vec<String>,
+    },
+    NodeStyle {
+        ids: Vec<String>,
+        props: StyleProps,
+    },
+}
+
+pub(crate) fn try_parse_style_directive(
+    trimmed: &str,
+    line_no: usize,
+) -> Result<Option<StyleDirective>> {
+    if let Some(rest) = trimmed.strip_prefix("classDef")
+        && rest.starts_with(char::is_whitespace)
+    {
+        let rest = rest.trim();
+        let Some((cls_name, css)) = rest.split_once(char::is_whitespace) else {
+            return Err(Error::Mermaid {
+                line: Some(line_no),
+                message: "expected `classDef <name> <styles>`".to_string(),
+            });
+        };
+        return Ok(Some(StyleDirective::ClassDef(
+            cls_name.trim().to_string(),
+            parse_style_props(css.trim()),
+        )));
+    }
+
+    if let Some(rest) = trimmed
+        .strip_prefix("cssClass")
+        .or_else(|| trimmed.strip_prefix("class"))
+        && rest.starts_with(char::is_whitespace)
+    {
+        let rest = rest.trim();
+        let Some((ids_raw, cls_raw)) = rest.split_once(char::is_whitespace) else {
+            return Err(Error::Mermaid {
+                line: Some(line_no),
+                message: "expected `class <ids> <className>`".to_string(),
+            });
+        };
+        let ids: Vec<String> = unquote_text(ids_raw)
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let classes: Vec<String> = unquote_text(cls_raw)
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        return Ok(Some(StyleDirective::ClassAssign { ids, classes }));
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("style")
+        && rest.starts_with(char::is_whitespace)
+    {
+        let rest = rest.trim();
+        let Some((ids_raw, css)) = rest.split_once(char::is_whitespace) else {
+            return Err(Error::Mermaid {
+                line: Some(line_no),
+                message: "expected `style <id> <styles>`".to_string(),
+            });
+        };
+        let ids: Vec<String> = ids_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        return Ok(Some(StyleDirective::NodeStyle {
+            ids,
+            props: parse_style_props(css.trim()),
+        }));
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -628,3 +628,164 @@ fn multi_chart_grid_omitted_width_measures_auto_mermaid_child() {
         "row 2 mermaid child collapsed: {boxes:?}"
     );
 }
+
+#[cfg(all(feature = "wavedrom", feature = "svgbob"))]
+#[test]
+fn multi_chart_combines_wavedrom_and_svgbob_children() {
+    let json = r#"{
+        "columns": 2,
+        "column_gap": 16,
+        "child_charts": [
+            {
+                "type": "wavedrom",
+                "source": "{\"signal\":[{\"name\":\"clk\",\"wave\":\"p....\"},{\"name\":\"data\",\"wave\":\"x.==.\",\"data\":[\"H\",\"L\"]}]}"
+            },
+            {
+                "type": "svgbob",
+                "source": "+------+     +------+\n| Host | --> | Chip |\n+------+     +------+"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    assert!(svg.starts_with("<svg"), "{svg}");
+    let boxes = child_svgs(&svg);
+    assert_eq!(2, boxes.len(), "{svg}");
+    assert!(boxes[1].0 > boxes[0].0 + boxes[0].2, "{boxes:?}");
+    assert!(svg.contains("clk") && svg.contains("Host") && svg.contains("Chip"));
+
+    let mut multi = MultiChart::new();
+    multi.columns = 2;
+    multi.add(ChildChart::WaveDrom(
+        charts_rs::WaveDromChart::new(r#"{"signal":[{"name":"req","wave":"01..0"}]}"#),
+        None,
+    ));
+    multi.add(ChildChart::Svgbob(
+        charts_rs::SvgbobChart::new("+---+\n| A |\n+---+"),
+        None,
+    ));
+    let programmatic = multi.svg().unwrap();
+    assert!(programmatic.contains("req") && programmatic.contains('A'));
+    assert_eq!(2, child_svgs(&programmatic).len());
+}
+
+#[cfg(feature = "c4")]
+#[test]
+fn multi_chart_supports_c4_child() {
+    let json = r#"{
+        "columns": 2,
+        "column_gap": 16,
+        "child_charts": [
+            {
+                "type": "c4",
+                "source": "C4Context\n  Person(user, \"Customer\")\n  System(api, \"Store API\")\n  Rel(user, api, \"Uses\")"
+            },
+            {
+                "type": "c4",
+                "source": "workspace {\n  model {\n    a = person \"Admin\"\n    b = softwareSystem \"Portal\"\n    a -> b \"Opens\"\n  }\n  views {\n    systemContext b {\n      include *\n      autoLayout lr\n    }\n  }\n}"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    assert!(svg.starts_with("<svg"), "{svg}");
+    let boxes = child_svgs(&svg);
+    assert_eq!(2, boxes.len(), "{svg}");
+    assert!(boxes[1].0 > boxes[0].0 + boxes[0].2, "{boxes:?}");
+    assert!(svg.contains("Customer") && svg.contains("Portal"));
+
+    let mut multi = MultiChart::new();
+    multi.columns = 1;
+    multi.add(ChildChart::C4(
+        charts_rs::C4Chart::new(
+            "C4Context\n  Person(u, \"Dev\")\n  System(s, \"Repo\")\n  Rel(u, s, \"Pushes\")",
+        ),
+        None,
+    ));
+    let programmatic = multi.svg().unwrap();
+    assert!(programmatic.contains("Dev") && programmatic.contains("Repo"));
+    assert_eq!(1, child_svgs(&programmatic).len());
+}
+
+#[cfg(feature = "dbml")]
+#[test]
+fn multi_chart_supports_dbml_child() {
+    let json = r#"{
+        "columns": 1,
+        "child_charts": [
+            {
+                "type": "dbml",
+                "source": "Table users {\n  id int [pk]\n}\nTable posts {\n  id int [pk]\n  user_id int [ref: > users.id]\n}"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("users") && svg.contains("posts"));
+    assert_eq!(1, child_svgs(&svg).len());
+
+    let mut multi = MultiChart::new();
+    multi.add(ChildChart::Dbml(
+        charts_rs::DbmlChart::new("Table items { id int [pk] }"),
+        None,
+    ));
+    let programmatic = multi.svg().unwrap();
+    assert!(programmatic.contains("items"));
+    assert_eq!(1, child_svgs(&programmatic).len());
+}
+
+#[cfg(feature = "plantuml")]
+#[test]
+fn multi_chart_supports_plantuml_child() {
+    let json = r#"{
+        "columns": 1,
+        "child_charts": [
+            {
+                "type": "plantuml",
+                "source": "@startuml\nAlice -> Bob : Hello\n@enduml"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("Alice") && svg.contains("Bob"));
+    assert_eq!(1, child_svgs(&svg).len());
+
+    let mut multi = MultiChart::new();
+    multi.add(ChildChart::PlantUml(
+        charts_rs::PlantUmlChart::new("@startmindmap\n* Root\n** Child\n@endmindmap"),
+        None,
+    ));
+    let programmatic = multi.svg().unwrap();
+    assert!(programmatic.contains("Root") && programmatic.contains("Child"));
+    assert_eq!(1, child_svgs(&programmatic).len());
+}
+
+#[cfg(feature = "d2")]
+#[test]
+fn multi_chart_supports_d2_child() {
+    let json = r#"{
+        "columns": 2,
+        "column_gap": 16,
+        "child_charts": [
+            {
+                "type": "d2",
+                "source": "direction: right\napi -> db: SQL"
+            },
+            {
+                "type": "d2",
+                "source": "web -> cache: GET"
+            }
+        ]
+    }"#;
+    let svg = MultiChart::from_json(json).unwrap().svg().unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("api") && svg.contains("cache"));
+    let boxes = child_svgs(&svg);
+    assert_eq!(2, boxes.len(), "{svg}");
+    assert!(boxes[1].0 > boxes[0].0 + boxes[0].2, "{boxes:?}");
+
+    let mut multi = MultiChart::new();
+    multi.add(ChildChart::D2(
+        charts_rs::D2Chart::new("client -> server: RPC"),
+        None,
+    ));
+    let programmatic = multi.svg().unwrap();
+    assert!(programmatic.contains("client") && programmatic.contains("server"));
+    assert_eq!(1, child_svgs(&programmatic).len());
+}

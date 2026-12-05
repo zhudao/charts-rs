@@ -45,6 +45,8 @@ mod bar_chart;
 mod base;
 mod box_plot_chart;
 mod bullet_chart;
+#[cfg(feature = "c4")]
+mod c4;
 mod calendar_chart;
 mod candlestick_chart;
 mod canvas;
@@ -53,6 +55,19 @@ mod color;
 mod common;
 mod compact;
 mod component;
+#[cfg(feature = "d2")]
+mod d2;
+#[cfg(feature = "dbml")]
+mod dbml;
+#[cfg(any(
+    feature = "mermaid",
+    feature = "dbml",
+    feature = "plantuml",
+    feature = "c4",
+    feature = "d2"
+))]
+pub(crate) mod diagram;
+mod diagram_lang;
 #[cfg(feature = "dot")]
 mod dot;
 #[cfg(feature = "raster")]
@@ -79,6 +94,8 @@ mod parallel_chart;
 mod params;
 mod path;
 mod pie_chart;
+#[cfg(feature = "plantuml")]
+mod plantuml;
 mod polar_bar_chart;
 mod radar_chart;
 mod sankey_chart;
@@ -86,8 +103,12 @@ mod scatter_chart;
 mod schema;
 mod schema_doc;
 mod sketch;
+#[cfg(feature = "sources")]
+mod sources;
 mod stat_chart;
 mod sunburst_chart;
+#[cfg(feature = "svgbob")]
+mod svgbob;
 mod table_chart;
 mod theme;
 mod theme_river_chart;
@@ -96,6 +117,8 @@ mod tree_chart;
 mod treemap_chart;
 mod util;
 mod waterfall_chart;
+#[cfg(feature = "wavedrom")]
+mod wavedrom;
 mod word_cloud_chart;
 mod x_axis;
 
@@ -122,9 +145,20 @@ pub use component::{
 pub use encoder::*;
 pub use error::{Error, Result};
 
+#[cfg(feature = "c4")]
+pub use c4::{C4Chart, c4_to_svg, c4_to_svg_with_theme, c4_validate};
 pub use calendar_chart::CalendarChart;
 pub use candlestick_chart::{CandlestickChart, CandlestickStyle};
 pub use chord_chart::{ChordChart, ChordLink, ChordNode};
+#[cfg(feature = "d2")]
+pub use d2::{D2Chart, d2_to_svg, d2_to_svg_with_theme, d2_validate};
+#[cfg(feature = "dbml")]
+pub use dbml::{DbmlChart, dbml_to_svg, dbml_to_svg_with_theme, dbml_validate};
+pub use diagram_lang::{
+    DiagramIssue, DiagramLanguage, DiagramLanguageInfo, DiagramRenderOptions, DiagramSeverity,
+    DiagramValidation, diagram_to_svg, diagram_to_svg_with_theme, list_diagram_languages,
+    render_diagram, render_diagram_with_limits, validate_diagram,
+};
 #[cfg(feature = "dot")]
 pub use dot::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
 pub use font::{
@@ -157,6 +191,11 @@ pub use parallel_chart::ParallelChart;
 #[doc(hidden)]
 pub use path::{QuadraticBezier, SmoothCurve};
 pub use pie_chart::PieChart;
+#[cfg(feature = "plantuml")]
+pub use plantuml::{
+    PlantUmlChart, plantuml_to_svg, plantuml_to_svg_with_theme, plantuml_validate,
+    plantuml_validate_with_warnings,
+};
 pub use polar_bar_chart::{PolarAxis, PolarBarChart};
 pub use radar_chart::{RadarChart, RadarIndicator, RadarShape};
 pub use sankey_chart::{SankeyChart, SankeyLink, SankeyNode};
@@ -167,8 +206,15 @@ pub use schema::{
     render_chart_from_json_with_limits, render_chart_from_value,
     render_chart_from_value_with_limits, validate_chart_json, validate_chart_json_with_limits,
 };
+#[cfg(feature = "sources")]
+pub use sources::{
+    ConvertedDiagram, SourceFormat, SourceFormatInfo, convert_and_render_source, convert_source,
+    list_source_formats,
+};
 pub use stat_chart::{StatChart, StatItem};
 pub use sunburst_chart::{SunburstChart, SunburstData};
+#[cfg(feature = "svgbob")]
+pub use svgbob::{SvgbobChart, svgbob_to_svg, svgbob_to_svg_with_theme, svgbob_validate};
 pub use table_chart::{
     SparklineType, TableBodyConfig, TableCellStyle, TableChart, TableHeaderConfig, TableSparkline,
 };
@@ -186,6 +232,8 @@ pub use treemap_chart::TreemapChart;
 pub use util::{AxisValues, convert_to_points, get_quadrant};
 pub use util::{Box, Margin, NIL_VALUE, Point, format_string};
 pub use waterfall_chart::{WaterfallChart, WaterfallData};
+#[cfg(feature = "wavedrom")]
+pub use wavedrom::{WaveDromChart, wavedrom_to_svg, wavedrom_to_svg_with_theme, wavedrom_validate};
 pub use word_cloud_chart::{WordCloudChart, WordCloudItem};
 
 /// Behavior shared by every chart type, so mixed charts can be held and
@@ -265,5 +313,65 @@ impl Chart for DotChart {
     }
     fn from_json(json: &str) -> Result<Self> {
         DotChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "wavedrom")]
+impl Chart for WaveDromChart {
+    fn svg(&self) -> Result<String> {
+        WaveDromChart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        WaveDromChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "svgbob")]
+impl Chart for SvgbobChart {
+    fn svg(&self) -> Result<String> {
+        SvgbobChart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        SvgbobChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "c4")]
+impl Chart for C4Chart {
+    fn svg(&self) -> Result<String> {
+        C4Chart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        C4Chart::from_json(json)
+    }
+}
+
+#[cfg(feature = "dbml")]
+impl Chart for DbmlChart {
+    fn svg(&self) -> Result<String> {
+        DbmlChart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        DbmlChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "plantuml")]
+impl Chart for PlantUmlChart {
+    fn svg(&self) -> Result<String> {
+        PlantUmlChart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        PlantUmlChart::from_json(json)
+    }
+}
+
+#[cfg(feature = "d2")]
+impl Chart for D2Chart {
+    fn svg(&self) -> Result<String> {
+        D2Chart::svg(self)
+    }
+    fn from_json(json: &str) -> Result<Self> {
+        D2Chart::from_json(json)
     }
 }

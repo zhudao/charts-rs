@@ -1579,3 +1579,289 @@ fn generate_dot_image() {
         common::save_asset(&format!("image/{name}.png"), &buf);
     }
 }
+
+#[test]
+#[cfg(all(feature = "dbml", feature = "png"))]
+fn generate_dbml_image() {
+    use charts_rs::{DbmlChart, svg_to_png};
+
+    for (name, json) in [
+        (
+            "dbml-ecommerce",
+            include_str!("../asset/dbml_chart/ecommerce.json"),
+        ),
+        (
+            "dbml-saas-rbac",
+            include_str!("../asset/dbml_chart/saas_rbac.json"),
+        ),
+    ] {
+        let svg = DbmlChart::from_json(json).unwrap().svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "wavedrom", feature = "png"))]
+fn generate_wavedrom_image() {
+    use charts_rs::{WaveDromChart, svg_to_png};
+
+    for (name, json) in [
+        (
+            "wavedrom-timing",
+            include_str!("../asset/wavedrom_chart/axi_handshake.json"),
+        ),
+        (
+            "wavedrom-bitfield",
+            include_str!("../asset/wavedrom_chart/csr_bitfield.json"),
+        ),
+    ] {
+        let svg = WaveDromChart::from_json(json).unwrap().svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "plantuml", feature = "png"))]
+fn generate_plantuml_image() {
+    use charts_rs::{PlantUmlChart, svg_to_png};
+
+    for (name, json) in [
+        (
+            "plantuml-sequence",
+            include_str!("../asset/plantuml_chart/sequence.json"),
+        ),
+        (
+            "plantuml-class",
+            include_str!("../asset/plantuml_chart/class.json"),
+        ),
+        (
+            "plantuml-activity",
+            include_str!("../asset/plantuml_chart/activity.json"),
+        ),
+        (
+            "plantuml-state",
+            include_str!("../asset/plantuml_chart/state.json"),
+        ),
+    ] {
+        let svg = PlantUmlChart::from_json(json).unwrap().svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "c4", feature = "png"))]
+fn generate_c4_image() {
+    use charts_rs::{C4Chart, svg_to_png};
+
+    for (name, json) in [
+        (
+            "c4-structurizr",
+            include_str!("../asset/c4_chart/structurizr_banking.json"),
+        ),
+        (
+            "c4-containers",
+            include_str!("../asset/c4_chart/mermaid_containers.json"),
+        ),
+        (
+            "c4-deployment",
+            include_str!("../asset/c4_chart/plantuml_deployment.json"),
+        ),
+    ] {
+        let svg = C4Chart::from_json(json).unwrap().svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "svgbob", feature = "png"))]
+fn generate_svgbob_image() {
+    use charts_rs::{SvgbobChart, svg_to_png};
+
+    for (name, title, json) in [
+        (
+            "svgbob-architecture",
+            "ASCII Architecture",
+            include_str!("../asset/svgbob_chart/architecture.json"),
+        ),
+        (
+            "svgbob-unicode",
+            "Unicode Pipeline",
+            include_str!("../asset/svgbob_chart/unicode_pipeline.json"),
+        ),
+    ] {
+        let mut chart = SvgbobChart::from_json(json).unwrap();
+        chart.title.text = title.to_string();
+        let svg = chart.svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "d2", feature = "png"))]
+fn generate_d2_image() {
+    use charts_rs::{D2Chart, svg_to_png};
+
+    for (name, title, json) in [
+        (
+            "d2-architecture",
+            "D2 Service Architecture",
+            include_str!("../asset/d2_chart/architecture.json"),
+        ),
+        (
+            "d2-sql-schema",
+            "D2 SQL Tables",
+            include_str!("../asset/d2_chart/sql_schema.json"),
+        ),
+    ] {
+        let mut chart = D2Chart::from_json(json).unwrap();
+        chart.title.text = title.to_string();
+        let svg = chart.svg().unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "sources", feature = "mermaid", feature = "png"))]
+fn generate_sources_mermaid_image() {
+    use charts_rs::{DiagramRenderOptions, SourceFormat, convert_and_render_source, svg_to_png};
+
+    let sql_ddl = r#"
+        CREATE TABLE users (
+            id BIGSERIAL PRIMARY KEY,
+            email VARCHAR(255) NOT NULL UNIQUE,
+            plan VARCHAR(32) NOT NULL
+        );
+        CREATE TABLE orders (
+            id BIGSERIAL PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES users(id),
+            status VARCHAR(32) NOT NULL,
+            total NUMERIC(12, 2) NOT NULL
+        );
+        CREATE TABLE order_items (
+            order_id BIGINT NOT NULL REFERENCES orders(id),
+            sku VARCHAR(64) NOT NULL,
+            qty INT NOT NULL,
+            PRIMARY KEY (order_id, sku)
+        );
+    "#;
+
+    let openapi = r##"{
+        "openapi": "3.0.3",
+        "info": {"title": "Shop API", "version": "1.0.0"},
+        "components": {
+            "schemas": {
+                "Order": {
+                    "type": "object",
+                    "required": ["id", "status", "items"],
+                    "properties": {
+                        "id": {"type": "string", "format": "uuid"},
+                        "status": {"$ref": "#/components/schemas/OrderStatus"},
+                        "items": {"type": "array", "items": {"$ref": "#/components/schemas/OrderItem"}}
+                    }
+                },
+                "OrderItem": {
+                    "type": "object",
+                    "required": ["sku", "qty"],
+                    "properties": {
+                        "sku": {"type": "string"},
+                        "qty": {"type": "integer", "format": "int32"}
+                    }
+                },
+                "OrderStatus": {
+                    "type": "string",
+                    "enum": ["PENDING", "PAID", "SHIPPED"]
+                }
+            }
+        }
+    }"##;
+
+    let proto = r#"
+        syntax = "proto3";
+        package billing.v1;
+
+        enum Currency {
+            CURRENCY_UNSPECIFIED = 0;
+            USD = 1;
+            EUR = 2;
+        }
+
+        message Money {
+            Currency currency = 1;
+            int64 units = 2;
+        }
+
+        message CreateInvoiceRequest {
+            string account_id = 1;
+            Currency currency = 2;
+        }
+
+        message Invoice {
+            string id = 1;
+            Money total = 2;
+        }
+
+        service BillingService {
+            rpc CreateInvoice(CreateInvoiceRequest) returns (Invoice);
+        }
+    "#;
+
+    let opts = DiagramRenderOptions::default();
+    for (name, format, input) in [
+        ("sources-sql-ddl", SourceFormat::SqlDdl, sql_ddl),
+        ("sources-openapi", SourceFormat::OpenApi, openapi),
+        ("sources-protobuf", SourceFormat::Protobuf, proto),
+    ] {
+        let (_converted, svg) = convert_and_render_source(format, input, &opts).unwrap();
+        let buf = svg_to_png(&svg).unwrap();
+        common::save_asset(&format!("image/{name}.png"), &buf);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "sources", feature = "dot", feature = "png"))]
+fn generate_sources_dot_image() {
+    use charts_rs::{DiagramRenderOptions, SourceFormat, convert_and_render_source, svg_to_png};
+
+    let cargo_metadata = r#"{
+        "packages": [
+            {"name": "cli", "version": "0.4.0", "id": "ws#cli@0.4.0"},
+            {"name": "core", "version": "0.4.0", "id": "ws#core@0.4.0"},
+            {"name": "clap", "version": "4.5.0", "id": "reg#clap@4.5.0"},
+            {"name": "serde", "version": "1.0.210", "id": "reg#serde@1.0.210"},
+            {"name": "tokio", "version": "1.40.0", "id": "reg#tokio@1.40.0"},
+            {"name": "insta", "version": "1.39.0", "id": "reg#insta@1.39.0"}
+        ],
+        "workspace_members": ["ws#cli@0.4.0", "ws#core@0.4.0"],
+        "resolve": {
+            "nodes": [
+                {
+                    "id": "ws#cli@0.4.0",
+                    "deps": [
+                        {"pkg": "ws#core@0.4.0", "dep_kinds": [{"kind": null}]},
+                        {"pkg": "reg#clap@4.5.0", "dep_kinds": [{"kind": null}]},
+                        {"pkg": "reg#insta@1.39.0", "dep_kinds": [{"kind": "dev"}]}
+                    ]
+                },
+                {
+                    "id": "ws#core@0.4.0",
+                    "deps": [
+                        {"pkg": "reg#serde@1.0.210", "dep_kinds": [{"kind": null}]},
+                        {"pkg": "reg#tokio@1.40.0", "dep_kinds": [{"kind": null}]}
+                    ]
+                }
+            ]
+        }
+    }"#;
+
+    let opts = DiagramRenderOptions::default();
+    let (_converted, svg) =
+        convert_and_render_source(SourceFormat::CargoMetadata, cargo_metadata, &opts).unwrap();
+    let buf = svg_to_png(&svg).unwrap();
+    common::save_asset("image/sources-cargo-metadata.png", &buf);
+}

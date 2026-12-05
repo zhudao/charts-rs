@@ -10,10 +10,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "c4")]
+use super::C4Chart;
+#[cfg(feature = "d2")]
+use super::D2Chart;
+#[cfg(feature = "dbml")]
+use super::DbmlChart;
 #[cfg(feature = "dot")]
 use super::DotChart;
 #[cfg(feature = "mermaid")]
 use super::MermaidChart;
+#[cfg(feature = "plantuml")]
+use super::PlantUmlChart;
+#[cfg(feature = "svgbob")]
+use super::SvgbobChart;
+#[cfg(feature = "wavedrom")]
+use super::WaveDromChart;
 use super::base::{overlay_texts, reserved_margin, with_plot_edges};
 use super::canvas;
 use super::common::{SketchConfig, TextConfig};
@@ -107,6 +119,24 @@ pub enum ChildChart {
     /// A Graphviz DOT diagram child (requires the `dot` feature).
     #[cfg(feature = "dot")]
     Dot(DotChart, Option<(f32, f32)>),
+    /// A WaveDrom diagram child (requires the `wavedrom` feature).
+    #[cfg(feature = "wavedrom")]
+    WaveDrom(WaveDromChart, Option<(f32, f32)>),
+    /// An svgbob ASCII/Unicode diagram child (requires the `svgbob` feature).
+    #[cfg(feature = "svgbob")]
+    Svgbob(SvgbobChart, Option<(f32, f32)>),
+    /// A C4 architecture diagram child (requires the `c4` feature).
+    #[cfg(feature = "c4")]
+    C4(C4Chart, Option<(f32, f32)>),
+    /// A DBML entity-relationship diagram child (requires the `dbml` feature).
+    #[cfg(feature = "dbml")]
+    Dbml(DbmlChart, Option<(f32, f32)>),
+    /// A PlantUML subset diagram child (requires the `plantuml` feature).
+    #[cfg(feature = "plantuml")]
+    PlantUml(PlantUmlChart, Option<(f32, f32)>),
+    /// A D2 declarative diagram child (requires the `d2` feature).
+    #[cfg(feature = "d2")]
+    D2(D2Chart, Option<(f32, f32)>),
 }
 /// Several charts composed into one SVG: children are stacked vertically
 /// with `gap` between them, or placed at an explicit position.
@@ -201,6 +231,18 @@ macro_rules! with_child_base {
             ChildChart::Mermaid($ident, _) => $body,
             #[cfg(feature = "dot")]
             ChildChart::Dot($ident, _) => $body,
+            #[cfg(feature = "wavedrom")]
+            ChildChart::WaveDrom($ident, _) => $body,
+            #[cfg(feature = "svgbob")]
+            ChildChart::Svgbob($ident, _) => $body,
+            #[cfg(feature = "c4")]
+            ChildChart::C4($ident, _) => $body,
+            #[cfg(feature = "dbml")]
+            ChildChart::Dbml($ident, _) => $body,
+            #[cfg(feature = "plantuml")]
+            ChildChart::PlantUml($ident, _) => $body,
+            #[cfg(feature = "d2")]
+            ChildChart::D2($ident, _) => $body,
         }
     };
 }
@@ -243,6 +285,18 @@ impl ChildChart {
             ChildChart::Mermaid(_, pos) => *pos,
             #[cfg(feature = "dot")]
             ChildChart::Dot(_, pos) => *pos,
+            #[cfg(feature = "wavedrom")]
+            ChildChart::WaveDrom(_, pos) => *pos,
+            #[cfg(feature = "svgbob")]
+            ChildChart::Svgbob(_, pos) => *pos,
+            #[cfg(feature = "c4")]
+            ChildChart::C4(_, pos) => *pos,
+            #[cfg(feature = "dbml")]
+            ChildChart::Dbml(_, pos) => *pos,
+            #[cfg(feature = "plantuml")]
+            ChildChart::PlantUml(_, pos) => *pos,
+            #[cfg(feature = "d2")]
+            ChildChart::D2(_, pos) => *pos,
         }
     }
 
@@ -251,7 +305,16 @@ impl ChildChart {
         if width > 0.0 {
             return Ok(width);
         }
-        #[cfg(any(feature = "mermaid", feature = "dot"))]
+        #[cfg(any(
+            feature = "mermaid",
+            feature = "dot",
+            feature = "dbml",
+            feature = "wavedrom",
+            feature = "svgbob",
+            feature = "plantuml",
+            feature = "c4",
+            feature = "d2"
+        ))]
         {
             let item = self.with_inherited_sketch(sketch);
             match item.as_ref() {
@@ -262,6 +325,36 @@ impl ChildChart {
                 }
                 #[cfg(feature = "dot")]
                 ChildChart::Dot(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "wavedrom")]
+                ChildChart::WaveDrom(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "svgbob")]
+                ChildChart::Svgbob(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "c4")]
+                ChildChart::C4(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "dbml")]
+                ChildChart::Dbml(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "plantuml")]
+                ChildChart::PlantUml(c, _) => {
+                    let (_, w, _) = c.render()?;
+                    return Ok(w);
+                }
+                #[cfg(feature = "d2")]
+                ChildChart::D2(c, _) => {
                     let (_, w, _) = c.render()?;
                     return Ok(w);
                 }
@@ -314,6 +407,48 @@ impl ChildChart {
             }
             #[cfg(feature = "dot")]
             ChildChart::Dot(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "wavedrom")]
+            ChildChart::WaveDrom(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "svgbob")]
+            ChildChart::Svgbob(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "c4")]
+            ChildChart::C4(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "dbml")]
+            ChildChart::Dbml(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "plantuml")]
+            ChildChart::PlantUml(c, _) => {
+                let mut c = c.clone();
+                c.width = width;
+                let (_, _, height) = c.render()?;
+                Ok(height)
+            }
+            #[cfg(feature = "d2")]
+            ChildChart::D2(c, _) => {
                 let mut c = c.clone();
                 c.width = width;
                 let (_, _, height) = c.render()?;
@@ -424,6 +559,96 @@ impl ChildChart {
             }
             #[cfg(feature = "dot")]
             ChildChart::Dot(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "wavedrom")]
+            ChildChart::WaveDrom(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "svgbob")]
+            ChildChart::Svgbob(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "c4")]
+            ChildChart::C4(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "dbml")]
+            ChildChart::Dbml(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "plantuml")]
+            ChildChart::PlantUml(c, _) => {
+                let mut c = c.clone();
+                c.x = x;
+                c.y = y;
+                if let Some(w) = width {
+                    c.width = w;
+                }
+                let (svg, w, h) = c.render()?;
+                Ok(ChildChartResult {
+                    svg,
+                    right: c.x + w,
+                    bottom: c.y + h,
+                })
+            }
+            #[cfg(feature = "d2")]
+            ChildChart::D2(c, _) => {
                 let mut c = c.clone();
                 c.x = x;
                 c.y = y;
@@ -605,6 +830,18 @@ impl MultiChart {
                     "mermaid" => child!(MermaidChart, Mermaid),
                     #[cfg(feature = "dot")]
                     "dot" => child!(DotChart, Dot),
+                    #[cfg(feature = "wavedrom")]
+                    "wavedrom" => child!(WaveDromChart, WaveDrom),
+                    #[cfg(feature = "svgbob")]
+                    "svgbob" => child!(SvgbobChart, Svgbob),
+                    #[cfg(feature = "c4")]
+                    "c4" => child!(C4Chart, C4),
+                    #[cfg(feature = "dbml")]
+                    "dbml" => child!(DbmlChart, Dbml),
+                    #[cfg(feature = "plantuml")]
+                    "plantuml" => child!(PlantUmlChart, PlantUml),
+                    #[cfg(feature = "d2")]
+                    "d2" => child!(D2Chart, D2),
                     other => {
                         return Err(canvas::Error::Params {
                             message: format!("unsupported child chart type: {other}"),
@@ -947,6 +1184,66 @@ impl MultiChart {
                     }
                     #[cfg(feature = "dot")]
                     ChildChart::Dot(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "wavedrom")]
+                    ChildChart::WaveDrom(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "svgbob")]
+                    ChildChart::Svgbob(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "c4")]
+                    ChildChart::C4(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "dbml")]
+                    ChildChart::Dbml(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "plantuml")]
+                    ChildChart::PlantUml(c, position) => {
+                        let c = place_child!(c, position);
+                        let (svg, width, height) = c.render()?;
+                        ChildChartResult {
+                            svg,
+                            right: c.x + width,
+                            bottom: c.y + height,
+                        }
+                    }
+                    #[cfg(feature = "d2")]
+                    ChildChart::D2(c, position) => {
                         let c = place_child!(c, position);
                         let (svg, width, height) = c.render()?;
                         ChildChartResult {

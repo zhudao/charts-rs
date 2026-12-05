@@ -1,11 +1,14 @@
 //! Batch conversion of chart code blocks inside Markdown documents.
 //!
 //! Recognizes fenced code blocks tagged with `charts-rs`, `chart`, (when
-//! the `mermaid` feature is enabled) `mermaid`, or (when the `dot` feature is
-//! enabled) `dot` / `graphviz`, validates and renders each block without
-//! performing any filesystem IO, and returns the rewritten Markdown, optional
-//! SVG image payloads, and per-block diagnostics with 1-based Markdown line
-//! numbers.
+//! the `mermaid` feature is enabled) `mermaid`, (when the `dot` feature is
+//! enabled) `dot` / `graphviz`, (when `dbml` is enabled) `dbml`, (when
+//! `wavedrom` is enabled) `wavedrom`, (when `svgbob` is enabled) `svgbob` /
+//! `bob`, (when `plantuml` is enabled) `plantuml` / `puml`, (when `c4` is
+//! enabled) `c4` / `structurizr`, or (when `d2` is enabled) `d2`, validates
+//! and renders each block without performing any filesystem IO, and returns
+//! the rewritten Markdown, optional SVG image payloads, and per-block
+//! diagnostics with 1-based Markdown line numbers.
 
 use serde_json::{Map, Value};
 
@@ -91,6 +94,12 @@ pub struct MarkdownOutput {
 enum BlockKind {
     Mermaid,
     Dot,
+    WaveDrom,
+    Svgbob,
+    C4,
+    Dbml,
+    PlantUml,
+    D2,
     Json,
     Other,
 }
@@ -103,10 +112,12 @@ struct OpenFence<'a> {
     kind: BlockKind,
 }
 
-/// Scans `markdown` for fenced chart code blocks (`mermaid` when the
-/// `mermaid` feature is enabled, `dot` / `graphviz` when the `dot` feature
-/// is enabled, plus `charts-rs` / `chart` JSON blocks) and rewrites them
-/// according to `options`.
+/// Scans `markdown` for fenced chart code blocks (`mermaid` when `mermaid` is
+/// enabled, `dot` / `graphviz` when `dot` is enabled, `dbml` when `dbml` is
+/// enabled, `wavedrom` when `wavedrom` is enabled, `svgbob` / `bob` when
+/// `svgbob` is enabled, `plantuml` / `puml` when `plantuml` is enabled, `c4` /
+/// `structurizr` when `c4` is enabled, `d2` when `d2` is enabled, plus
+/// `charts-rs` / `chart` JSON blocks) and rewrites them according to `options`.
 ///
 /// Rendering never aborts on a failing block: failing blocks keep their
 /// original fenced source preceded by HTML diagnostic comments and record
@@ -197,6 +208,12 @@ pub fn render_markdown(markdown: &str, options: &MarkdownOptions) -> MarkdownOut
                     let alt = match open.kind {
                         BlockKind::Mermaid => "mermaid diagram",
                         BlockKind::Dot => "dot diagram",
+                        BlockKind::WaveDrom => "wavedrom diagram",
+                        BlockKind::Svgbob => "svgbob diagram",
+                        BlockKind::C4 => "c4 diagram",
+                        BlockKind::Dbml => "dbml diagram",
+                        BlockKind::PlantUml => "plantuml diagram",
+                        BlockKind::D2 => "d2 diagram",
                         BlockKind::Json | BlockKind::Other => "chart",
                     };
                     output.markdown.push_str(open.indent);
@@ -269,6 +286,12 @@ fn parse_opening_fence(line: &str) -> Option<OpenFence<'_>> {
     let kind = match lang.as_str() {
         "mermaid" if cfg!(feature = "mermaid") => BlockKind::Mermaid,
         "dot" | "graphviz" if cfg!(feature = "dot") => BlockKind::Dot,
+        "wavedrom" if cfg!(feature = "wavedrom") => BlockKind::WaveDrom,
+        "svgbob" | "bob" if cfg!(feature = "svgbob") => BlockKind::Svgbob,
+        "c4" | "structurizr" if cfg!(feature = "c4") => BlockKind::C4,
+        "dbml" if cfg!(feature = "dbml") => BlockKind::Dbml,
+        "plantuml" | "puml" if cfg!(feature = "plantuml") => BlockKind::PlantUml,
+        "d2" if cfg!(feature = "d2") => BlockKind::D2,
         "charts-rs" | "chart" => BlockKind::Json,
         _ => BlockKind::Other,
     };
@@ -336,6 +359,30 @@ fn render_block(
         BlockKind::Dot => {
             opts.insert("source".to_string(), Value::String(source.to_string()));
             "dot".to_string()
+        }
+        BlockKind::WaveDrom => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "wavedrom".to_string()
+        }
+        BlockKind::Svgbob => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "svgbob".to_string()
+        }
+        BlockKind::C4 => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "c4".to_string()
+        }
+        BlockKind::Dbml => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "dbml".to_string()
+        }
+        BlockKind::PlantUml => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "plantuml".to_string()
+        }
+        BlockKind::D2 => {
+            opts.insert("source".to_string(), Value::String(source.to_string()));
+            "d2".to_string()
         }
         BlockKind::Json => {
             let parsed: Value = serde_json::from_str(source).map_err(|e| {
@@ -629,5 +676,106 @@ mod tests {
         assert_eq!(out_bad.issues.len(), 1);
         assert_eq!(out_bad.issues[0].line, 5);
         assert!(out_bad.markdown.contains("<!-- charts-rs: line 5:"));
+    }
+
+    #[cfg(feature = "wavedrom")]
+    #[test]
+    fn inline_wavedrom_fences_render_and_report_errors() {
+        let md = "Intro\n\n```wavedrom\n{\n  \"signal\": [{ \"name\": \"clk\", \"wave\": \"p..\" }]\n}\n```\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 1);
+        assert_eq!(out.markdown.matches("<svg").count(), 1);
+
+        let bad = "Intro\n\n```wavedrom\n{\n  \"signal\": [{ \"wave\": \"0?1\" }]\n}\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert_eq!(out_bad.issues[0].line, 5);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line 5:"));
+    }
+
+    #[cfg(feature = "svgbob")]
+    #[test]
+    fn inline_svgbob_and_bob_fences_render_and_report_errors() {
+        let md = "```svgbob\n+---+   +---+\n| A |-->| B |\n+---+   +---+\n```\n\n~~~bob\n+---+\n| C |\n+---+\n~~~\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 2);
+        assert_eq!(out.markdown.matches("<svg").count(), 2);
+
+        let bad = "Intro\n\n```bob\nflowchart LR\n  A --> B\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert_eq!(out_bad.issues[0].line, 4);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line 4:"));
+    }
+
+    #[cfg(feature = "c4")]
+    #[test]
+    fn inline_c4_and_structurizr_fences_render_and_report_errors() {
+        let md = "```c4\nC4Context\n  Person(u, \"User\")\n  System(s, \"API\")\n  Rel(u, s, \"Uses\")\n```\n\n~~~structurizr\nworkspace {\n  model {\n    u = person \"User\"\n    s = softwareSystem \"App\"\n    u -> s \"Uses\"\n  }\n}\n~~~\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 2);
+        assert_eq!(out.markdown.matches("<svg").count(), 2);
+
+        let bad = "Intro\n\n```c4\n@startuml\n!include /etc/passwd\n@enduml\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert_eq!(out_bad.issues[0].line, 5);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line 5:"));
+    }
+
+    #[cfg(feature = "dbml")]
+    #[test]
+    fn inline_dbml_fences_render_and_report_errors() {
+        let md = "```dbml\nTable users {\n  id int [pk]\n}\n```\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 1);
+        assert_eq!(out.markdown.matches("<svg").count(), 1);
+
+        let bad = "Intro\n\n```dbml\nTable {\n}\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line"));
+    }
+
+    #[cfg(feature = "plantuml")]
+    #[test]
+    fn inline_plantuml_and_puml_fences_render_and_report_errors() {
+        let md = "```plantuml\n@startuml\nAlice -> Bob : Hi\n@enduml\n```\n\n~~~puml\n@startmindmap\n* Root\n** Leaf\n@endmindmap\n~~~\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 2);
+        assert_eq!(out.markdown.matches("<svg").count(), 2);
+
+        let bad = "Intro\n\n```puml\n@startuml\n!include /etc/passwd\n@enduml\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert_eq!(out_bad.issues[0].line, 5);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line 5:"));
+    }
+
+    #[cfg(feature = "d2")]
+    #[test]
+    fn inline_d2_fences_render_and_report_errors() {
+        let md = "```d2\na -> b: hello\n```\n";
+        let out = render_markdown(md, &MarkdownOptions::default());
+        assert!(out.issues.is_empty(), "issues: {:?}", out.issues);
+        assert_eq!(out.blocks, 1);
+        assert_eq!(out.markdown.matches("<svg").count(), 1);
+
+        let bad = "Intro\n\n```d2\n...@secret.d2\na -> b\n```\n";
+        let out_bad = render_markdown(bad, &MarkdownOptions::default());
+        assert_eq!(out_bad.blocks, 1);
+        assert_eq!(out_bad.issues.len(), 1);
+        assert_eq!(out_bad.issues[0].line, 4);
+        assert!(out_bad.markdown.contains("<!-- charts-rs: line 4:"));
     }
 }
