@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        toolchain: [1.88.0, 1.89.0, 1.90.0, stable]
+        toolchain: [1.92.0, stable]
         # Cross-platform coverage on stable only, to keep the matrix small.
         include:
           - os: macos-latest
@@ -45,6 +45,9 @@ jobs:
     - name: Clippy (png only)
       if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
       run: cargo clippy --features=png --all-targets --all -- --deny=warnings
+    - name: Clippy (pdf only)
+      if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
+      run: cargo clippy --no-default-features --features=pdf --all-targets --all -- --deny=warnings
     - name: Clippy (all features)
       if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
       run: cargo clippy --all-features --all-targets --all -- --deny=warnings
@@ -53,6 +56,9 @@ jobs:
       run: cargo doc --no-deps --all-features
       env:
         RUSTDOCFLAGS: -D warnings
+    - name: Check SVG gallery
+      if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
+      run: python3 ./scripts/export_gallery.py --check
     - name: Build
       run: cargo build --verbose
     # Raster export renders with resvg + system fonts, which are platform
@@ -68,6 +74,9 @@ jobs:
     - name: Run tests (png only)
       if: matrix.os == 'ubuntu-latest'
       run: cargo test --verbose --features png
+    - name: Run tests (pdf only)
+      if: matrix.os == 'ubuntu-latest'
+      run: cargo test --verbose --no-default-features --features pdf
     # The SVG output is deterministic, so run it on every platform.
     - name: Run tests (mermaid)
       run: cargo test --verbose --features mermaid
@@ -86,3 +95,13 @@ jobs:
         tool: cargo-audit
     - name: Security audit
       run: cargo audit
+
+  worst-case:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Run worst-case latency budget tests (release)
+      env:
+        CHARTS_RS_PERF_FACTOR: "2.0"
+      run: cargo test --release --all-features --test worst_case -- --ignored --nocapture

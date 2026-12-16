@@ -273,8 +273,22 @@ impl PolarBarChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -328,12 +342,16 @@ impl PolarBarChart {
         let split = ticks.len().saturating_sub(1).max(1);
 
         let on_angle = self.category_axis == PolarAxis::Angle;
-        let start = self.start_angle;
+        let start = if self.start_angle.is_finite() {
+            self.start_angle
+        } else {
+            0.0
+        };
         let span = if on_angle {
             360.0
         } else {
             match self.end_angle {
-                Some(end) if end > start => (end - start).min(360.0),
+                Some(end) if end.is_finite() && end > start => (end - start).min(360.0),
                 _ => DEFAULT_SPAN,
             }
         };
@@ -451,6 +469,7 @@ impl PolarBarChart {
                 top: from.y,
                 right: to.x,
                 bottom: to.y,
+                ..Default::default()
             });
         };
         if on_angle {
@@ -518,6 +537,7 @@ impl PolarBarChart {
             } else {
                 String::new()
             };
+            let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
             let tooltip_text = self
                 .tooltip
                 .show
@@ -526,7 +546,7 @@ impl PolarBarChart {
             if self.animation.is_some() {
                 classes.push("polar-anim");
             }
-            if tooltip_text.is_some() {
+            if show_css_tip && tooltip_text.is_some() {
                 classes.push("ct-trigger");
             }
             c.sector(Sector {
@@ -539,15 +559,12 @@ impl PolarBarChart {
                 delta,
                 round_cap: self.round_cap && !on_angle,
                 class: (!classes.is_empty()).then(|| classes.join(" ")),
-                style: self
-                    .animation
-                    .as_ref()
-                    .map(|a| format!("animation-delay:{}ms", bar.category as u32 * a.delay)),
+                style: self.animation.as_ref().map(|a| a.delay_style(bar.category)),
                 title: tooltip_text.clone(),
                 dataset: self.point_dataset(series, bar.category, bar.value),
             });
             let middle = get_pie_point(cx, cy, (outer + inner) / 2.0, angle + delta / 2.0);
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 c.text_unmeasured(Text {
                     text,
                     class: Some("ct-tip".to_string()),
@@ -606,8 +623,13 @@ impl PolarBarChart {
             };
             // Back from where the bars start, clear of their round caps.
             let (dx, dy) = tangent(start);
-            let backdrop = (!self.background_color.is_transparent())
-                .then(|| self.background_color.with_alpha(BACKDROP_ALPHA));
+            let backdrop = if !self.background_color.is_transparent() {
+                Some(self.background_color.with_alpha(BACKDROP_ALPHA))
+            } else if super::adaptive::in_dual_pass_mode() {
+                Some(Color::transparent())
+            } else {
+                None
+            };
             let mut boxes = LabelBoxes::new(true);
             // From the outside in: where the labels are too close to each
             // other, the largest value (the outermost category) is kept.
@@ -723,14 +745,18 @@ impl PolarBarChart {
         if let Some(ref anim) = self.animation {
             css.push_str(&format!(
                 "@keyframes polar-grow{{from{{transform:scale(0)}}to{{transform:scale(1)}}}} \
-                 .polar-anim{{transform-origin:{}px {}px;animation:polar-grow {}ms {} both}} ",
+                 .polar-anim{{transform-origin:{}px {}px;animation:polar-grow {}ms {} both}} {}",
                 format_float(cx + c.margin.left),
                 format_float(cy + c.margin.top),
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if self.tooltip.show && !self.tooltip.title_only {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {

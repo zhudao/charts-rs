@@ -2,7 +2,7 @@
 
 [中文](./README-zh.md) · [Gallery](./docs/gallery.md) · [Try it in the browser](https://charts.vicanso.dev/)
 
-**Charts &amp; Diagrams for Rust, without a browser.** `charts-rs` renders 31 chart types, `MultiChart` compositions, and 8 diagram languages (`mermaid`, `dot`, `dbml`, `wavedrom`, `svgbob`, `plantuml`, `c4`, `d2` — 40 total type names when all features are enabled) as SVG, PNG, JPEG, WebP, or AVIF, plus 10 source-format transpilers (`sources` feature) — from a few lines of Rust or an ECharts-style JSON document.
+**Charts &amp; Diagrams for Rust, without a browser.** `charts-rs` renders 32 chart types, `MultiChart` compositions, and 8 diagram languages (`mermaid`, `dot`, `dbml`, `wavedrom`, `svgbob`, `plantuml`, `c4`, `d2` — 41 total type names when all features are enabled) as SVG, PDF, PNG, JPEG, WebP, or AVIF, plus 10 source-format transpilers (`sources` feature) — from a few lines of Rust or an ECharts-style JSON document.
 
 [![Crates.io][crates-badge]][crates-url]
 [![Apache licensed][apache-badge]][apache-url]
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vicanso/charts-rs/blob/main/docs/gallery.md"><b>All 31 chart types, MultiChart &amp; 8 diagram languages →</b></a>
+  <a href="https://github.com/vicanso/charts-rs/blob/main/docs/gallery.md"><b>All 32 chart types, MultiChart &amp; 8 diagram languages →</b></a>
   &nbsp;·&nbsp;
   <a href="https://charts.vicanso.dev/"><b>Try it in the browser →</b></a>
 </p>
@@ -49,9 +49,9 @@ https://github.com/user-attachments/assets/104382e7-1279-4fb1-9598-05c98844fff0
   and dashboards that are rendered on a server.
 - **Fast.** An SVG in well under a millisecond, a PNG in a few milliseconds
   ([benchmark](#benchmark)).
-- **31 chart types + `MultiChart` + 8 diagram languages** (40 total type
+- **32 chart types + `MultiChart` + 8 diagram languages** (41 total type
   names), from bars, lines and pies to candlesticks, heatmaps, sankey, gantt
-  charts and maps — plus pure-Rust, zero-dependency rendering for 19 Mermaid
+  charts and maps — plus pure-Rust, zero-dependency rendering for 21 Mermaid
   diagrams (`mermaid`), Graphviz DOT (`dot`), DBML (`dbml`), WaveDrom
   (`wavedrom`), svgbob (`svgbob`), PlantUML (`plantuml`), C4 (`c4`), and D2
   (`d2`), plus 10 source-format transpilers (`sources`) — and several of them in
@@ -111,7 +111,7 @@ let chart = BarChart::from_json(
 let svg = chart.svg().unwrap();
 ```
 
-As an image, with the `png` feature (`jpeg`, `webp` and `avif` are features
+As an image, with the `png` feature (`jpeg`, `webp`, `avif`, and vector `pdf` are features
 of their own):
 
 ```toml
@@ -160,16 +160,17 @@ assert!(svg.starts_with("<svg"));
 
 - **Charts**: bar, horizontal bar, line, pie, radar, scatter and bubble,
   candlestick, table (with sparklines in its cells), heatmap, funnel,
-  waterfall, calendar, gauge, treemap, box and violin plot, sunburst, sankey, tree,
-  graph, parallel, theme river, histogram, polar bar, chord, gantt, map,
-  lines, bullet, stat (KPI cards), timeline, word cloud — and `MultiChart`, which puts several on one canvas, their
-  plots lined up one above the other.
+  waterfall, calendar, gauge, treemap, box, violin and ridgeline plot,
+  sunburst (with icicle and flame), sankey, tree, graph, parallel, theme river,
+  histogram, polar bar, chord, gantt, map, lines, bullet, stat (KPI cards),
+  timeline, venn, word cloud — and `MultiChart`, which puts several on one
+  canvas, their plots lined up one above the other.
 - **Mermaid** (optional `mermaid` feature): pure-Rust, zero-extra-dependency
-  SVG rendering and syntax validation (`mermaid_validate`) for 19 diagram types
+  SVG rendering and syntax validation (`mermaid_validate`) for 21 diagram types
   (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`,
   `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey`, `xychart`, `radar`,
   `treemap`, `timeline`, `packet`, `kanban`, `gitGraph`, `block`,
-  `architecture`). Inherits active themes, composes in `MultiChart`, and supports
+  `architecture`, `journey`, `requirementDiagram`). Inherits active themes, composes in `MultiChart`, and supports
   rounded orthogonal routing, per-subgraph `direction`, frontmatter /
   `%%{init}%%` config, `accTitle` / `accDescr`, v11 shapes, and Markdown labels
   ([Guide](./docs/guide.md#mermaid-diagrams), [Design](./docs/mermaid-design.md)).
@@ -195,9 +196,9 @@ assert!(svg.starts_with("<svg"));
 - **Looks**: themes, gradients, a legend on any side, labels that keep out
   of each other's way, SVG animation, hover tooltips, a copyright line or a
   watermark anywhere on the chart.
-- **Output**: SVG — compact on request, 20–30% smaller — and PNG, JPEG, WebP
-  or AVIF at any size.
-- **Command line**: `cargo install charts-rs --features cli` gives a `charts-rs` binary that renders `.mmd`, `.dot`/`.gv`, `.dbml`, `.puml`/`.plantuml`/`.iuml`, `.dsl`/`.c4`, `.d2`, `.bob`/`.svgbob`, JSON, `--source-format` inputs, and Markdown files (batch rewriting `mermaid` / `dot` / `graphviz` / `dbml` / `wavedrom` / `svgbob` / `bob` / `plantuml` / `puml` / `c4` / `structurizr` / `d2` / `charts-rs` / `chart` blocks to inline SVG or cached image files, also exposed in Rust via `render_markdown`) to SVG/PNG/JPEG/WebP/AVIF with mmdc-style flags ([Guide](./docs/guide.md#command-line)).
+- **Output**: SVG — compact on request, 20–30% smaller — vector PDF (`pdf` feature),
+  and PNG, JPEG, WebP or AVIF at any size.
+- **Command line**: `cargo install charts-rs --features cli` gives a `charts-rs` binary that renders `.mmd`, `.dot`/`.gv`, `.dbml`, `.wavedrom`, `.puml`/`.plantuml`/`.iuml`, `.dsl`/`.c4`, `.d2`, `.bob`/`.svgbob`, JSON, `--source-format` inputs, and Markdown files (batch rewriting `mermaid` / `dot` / `graphviz` / `dbml` / `wavedrom` / `svgbob` / `bob` / `plantuml` / `puml` / `c4` / `structurizr` / `d2` / `charts-rs` / `chart` blocks to inline SVG or cached image files, also exposed in Rust via `render_markdown`) to SVG/PDF/PNG/JPEG/WebP/AVIF with mmdc-style flags ([Guide](./docs/guide.md#command-line)).
 
 ## Documentation
 
@@ -241,7 +242,7 @@ These are the numbers of `cargo bench --features "mermaid,dot,d2,png"`
 
 ## Minimum supported Rust version
 
-charts-rs 2.x builds with Rust 1.88 or newer (edition 2024). The MSRV may
+charts-rs 2.x builds with Rust 1.92 or newer (edition 2024). The MSRV may
 rise in a minor release; the change is noted in the changelog.
 
 ## License

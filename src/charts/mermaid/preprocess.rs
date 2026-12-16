@@ -44,6 +44,8 @@ pub(crate) enum DiagramKind {
     GitGraph,
     Block,
     Architecture,
+    Journey,
+    Requirement,
     XyChart {
         horizontal: bool,
     },
@@ -72,14 +74,15 @@ fn leading_indent(s: &str) -> usize {
 }
 
 /// Edge routing curve style for flowcharts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EdgeCurve {
-    /// Smooth Catmull-Rom cubic Bézier curve (default).
-    #[default]
+    /// Smooth Catmull-Rom cubic Bézier curve (`basis`, `smooth`, `cardinal`,
+    /// `monotoneX`, `monotoneY`).
     Smooth,
     /// Straight polyline segments through waypoints.
     Linear,
-    /// Orthogonal step segments between waypoints.
+    /// Orthogonal step segments between waypoints (default flowchart routing
+    /// when `flowchart.curve` is unset or `step`).
     Step,
 }
 
@@ -855,6 +858,24 @@ pub(crate) fn preprocess(raw: &str) -> Result<Preprocessed> {
             };
             DiagramKind::XyChart { horizontal }
         }
+        "journey" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in journey header"),
+                });
+            }
+            DiagramKind::Journey
+        }
+        "requirementdiagram" => {
+            if let Some(tok) = parts.next() {
+                return Err(Error::Mermaid {
+                    line: Some(first.line_no),
+                    message: format!("unexpected token `{tok}` in requirementDiagram header"),
+                });
+            }
+            DiagramKind::Requirement
+        }
         "c4context" | "c4container" | "c4component" | "c4dynamic" | "c4deployment" => {
             #[cfg(feature = "c4")]
             {
@@ -1026,6 +1047,8 @@ fn suggest_diagram_kind(keyword: &str) -> Option<&'static str> {
         "gitGraph",
         "block-beta",
         "architecture-beta",
+        "journey",
+        "requirementDiagram",
         "xychart-beta",
         #[cfg(feature = "c4")]
         "C4Context",
@@ -1173,7 +1196,7 @@ flowchart LR; A --> B %% inline comment
 
     #[test]
     fn rejects_unsupported_diagram_with_line() {
-        let err = preprocess("\n\njourney\n  title Trip").unwrap_err();
+        let err = preprocess("\n\nzenuml\n  A->B: hi").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("line 3"), "{msg}");
         assert!(msg.contains("unsupported"), "{msg}");

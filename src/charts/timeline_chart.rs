@@ -323,17 +323,24 @@ impl TimelineChart {
         TimelineChart::new_with_theme(periods, &get_default_theme_name())
     }
 
-    /// Creates a timeline chart with a custom theme.
-    pub fn new_with_theme(periods: Vec<TimelinePeriod>, theme: &str) -> TimelineChart {
+    #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
+        periods: Vec<TimelinePeriod>,
+        theme: std::sync::Arc<super::theme::Theme>,
+    ) -> TimelineChart {
         let mut c = TimelineChart {
             periods,
             ..Default::default()
         };
-        let theme = get_theme(theme);
         c.default_border_color = theme.table_border_color;
         c.base.fill_theme(theme, &mut c.y_axis_configs);
         c.height = c.natural_height();
         c
+    }
+
+    /// Creates a timeline chart with a custom theme.
+    pub fn new_with_theme(periods: Vec<TimelinePeriod>, theme: &str) -> TimelineChart {
+        Self::new_with_resolved_theme(periods, get_theme(theme))
     }
 
     /// Creates a timeline chart from JSON.
@@ -342,8 +349,8 @@ impl TimelineChart {
         let data =
             c.base
                 .fill_option(data, &mut c.y_axis_configs, super::schema::TIMELINE_FIELDS)?;
-        let theme_name = get_string_from_value(&data, "theme").unwrap_or_default();
-        c.default_border_color = get_theme(&theme_name).table_border_color;
+        let theme = super::theme::resolve_option_theme(&data)?;
+        c.default_border_color = theme.table_border_color;
 
         if let Some(periods) = data.get("periods").and_then(|v| v.as_array()) {
             c.periods = periods
@@ -379,8 +386,26 @@ impl TimelineChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        if dc.default_border_color == light.table_border_color || dc.default_border_color.is_zero()
+        {
+            dc.default_border_color = dark.table_border_color;
+        }
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -426,6 +451,8 @@ impl TimelineChart {
             }
         }
 
+        let anim_class = self.animation.as_ref().map(|_| "tl-anim".to_string());
+        let rich_tooltip = self.tooltip.show && !self.tooltip.title_only;
         let mut y = 0.0;
         let section_h = self.period_font_size + 14.0;
         if has_sections {
@@ -436,6 +463,7 @@ impl TimelineChart {
                 let left = self.column_x(col_w, g.start);
                 let right = self.column_x(col_w, g.end) + col_w;
                 let band_w = (right - left).max(1.0);
+                let sec_style = self.animation.as_ref().map(|a| a.delay_style(g.start));
                 content.rect(Rect {
                     fill: Some(g.color.with_alpha(46).into()),
                     left,
@@ -444,6 +472,8 @@ impl TimelineChart {
                     height: section_h,
                     rx: Some(4.0),
                     ry: Some(4.0),
+                    class: anim_class.clone(),
+                    style: sec_style.clone(),
                     ..Default::default()
                 });
                 let clipped = text_ellipsis(
@@ -462,6 +492,8 @@ impl TimelineChart {
                     y: Some(y + section_h / 2.0),
                     text_anchor: Some("middle".to_string()),
                     dominant_baseline: Some("central".to_string()),
+                    class: anim_class.clone(),
+                    style: sec_style,
                     ..Default::default()
                 });
             }
@@ -471,6 +503,7 @@ impl TimelineChart {
         for (i, period) in self.periods.iter().enumerate() {
             let left = self.column_x(col_w, i);
             let p_color = period_colors[i];
+            let p_style = self.animation.as_ref().map(|a| a.delay_style(i));
             content.rect(Rect {
                 fill: Some(p_color.into()),
                 left,
@@ -479,6 +512,8 @@ impl TimelineChart {
                 height: self.period_height,
                 rx: Some(4.0),
                 ry: Some(4.0),
+                class: anim_class.clone(),
+                style: p_style.clone(),
                 ..Default::default()
             });
             let text_color = if p_color.is_light() {
@@ -502,6 +537,8 @@ impl TimelineChart {
                 y: Some(y + self.period_height / 2.0),
                 text_anchor: Some("middle".to_string()),
                 dominant_baseline: Some("central".to_string()),
+                class: anim_class.clone(),
+                style: p_style,
                 ..Default::default()
             });
         }
@@ -523,6 +560,7 @@ impl TimelineChart {
             let left = self.column_x(col_w, i);
             let cx = left + col_w / 2.0;
             let p_color = period_colors[i];
+            let col_style = self.animation.as_ref().map(|a| a.delay_style(i));
 
             content.line(Line {
                 color: Some(p_color),
@@ -531,6 +569,8 @@ impl TimelineChart {
                 top: y + self.period_height,
                 right: cx,
                 bottom: axis_y,
+                class: anim_class.clone(),
+                style: col_style.clone(),
                 ..Default::default()
             });
             content.circle(Circle {
@@ -540,6 +580,8 @@ impl TimelineChart {
                 cx,
                 cy: axis_y,
                 r: 5.0,
+                class: anim_class.clone(),
+                style: col_style.clone(),
                 ..Default::default()
             });
 
@@ -547,6 +589,16 @@ impl TimelineChart {
             for event in &period.events {
                 let wrapped = self.wrap_event(event, col_w);
                 let card_h = self.event_card_height(wrapped.len());
+                let tooltip_text = self
+                    .tooltip
+                    .show
+                    .then(|| format!("{}: {}", period.label, event));
+                let card_class = match (self.animation.is_some(), rich_tooltip) {
+                    (true, true) => Some("tl-anim ct-trigger".to_string()),
+                    (true, false) => Some("tl-anim".to_string()),
+                    (false, true) => Some("ct-trigger".to_string()),
+                    (false, false) => None,
+                };
                 content.rect(Rect {
                     fill: Some(p_color.with_alpha(28).into()),
                     color: Some(p_color),
@@ -557,12 +609,26 @@ impl TimelineChart {
                     height: card_h,
                     rx: Some(4.0),
                     ry: Some(4.0),
-                    title: self
-                        .tooltip
-                        .show
-                        .then(|| format!("{}: {}", period.label, event)),
+                    title: tooltip_text.clone(),
+                    class: card_class,
+                    style: col_style.clone(),
                     ..Default::default()
                 });
+                if rich_tooltip && let Some(tip) = tooltip_text {
+                    content.text_unmeasured(Text {
+                        text: tip,
+                        class: Some("ct-tip".to_string()),
+                        font_weight: self.tooltip.font.weight.clone(),
+                        font_family: Some(self.font_family.clone()),
+                        font_color: Some(self.tooltip_font_color(ink_color)),
+                        font_size: Some(self.tooltip_font_size(self.event_font_size)),
+                        x: Some(left + col_w / 2.0),
+                        y: Some(ey),
+                        dy: Some(-4.0),
+                        text_anchor: Some("middle".to_string()),
+                        ..Default::default()
+                    });
+                }
                 for (k, line_text) in wrapped.iter().enumerate() {
                     if line_text.is_empty() {
                         continue;
@@ -575,6 +641,8 @@ impl TimelineChart {
                         x: Some(left + EVENT_PADDING),
                         y: Some(ey + EVENT_VPAD + (k as f32 + 0.5) * line_h),
                         dominant_baseline: Some("central".to_string()),
+                        class: anim_class.clone(),
+                        style: col_style.clone(),
                         ..Default::default()
                     });
                 }
@@ -582,6 +650,25 @@ impl TimelineChart {
             }
         }
 
-        Ok(c)
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes tl-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .tl-anim{{animation:tl-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
+        if rich_tooltip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
+            Ok(c)
+        } else {
+            Ok(c.with_style(&css))
+        }
     }
 }

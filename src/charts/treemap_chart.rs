@@ -77,9 +77,18 @@ impl TmNode {
         let value = if children.is_empty() {
             data.value
         } else {
-            children.iter().map(|c| c.value).sum()
+            let sum: f32 = children.iter().map(|c| c.value).sum();
+            if sum.is_finite() {
+                sum
+            } else {
+                children
+                    .iter()
+                    .map(|c| f64::from(c.value))
+                    .sum::<f64>()
+                    .min(f64::from(f32::MAX)) as f32
+            }
         };
-        if value <= 0.0 {
+        if !value.is_finite() || value <= 0.0 {
             return None;
         }
         Some(TmNode {
@@ -104,7 +113,11 @@ fn worst_ratio(areas: &[f32], short: f32) -> f32 {
     let min = areas.iter().cloned().fold(f32::INFINITY, f32::min);
     let s2 = s * s;
     let w2 = short * short;
-    (max * w2 / s2).max(s2 / (min * w2))
+    let denom = min * w2;
+    if !s2.is_finite() || !w2.is_finite() || !denom.is_finite() || denom <= 0.0 {
+        return f32::MAX;
+    }
+    (max * w2 / s2).max(s2 / denom)
 }
 
 fn squarify(items: &[TmItem], x: f32, y: f32, w: f32, h: f32, out: &mut Vec<TmRect>) {
@@ -234,15 +247,23 @@ impl TreemapChart {
         }
     }
 
-    /// Creates a treemap chart with the given theme.
-    pub fn new_with_theme(series_list: Vec<Series>, theme: &str) -> TreemapChart {
+    #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
+        series_list: Vec<Series>,
+        theme: std::sync::Arc<super::theme::Theme>,
+    ) -> TreemapChart {
         let mut c = TreemapChart {
             ..Default::default()
         };
         c.series_list = series_list;
-        c.base.fill_theme(get_theme(theme), &mut c.y_axis_configs);
+        c.base.fill_theme(theme, &mut c.y_axis_configs);
         c.fill_default();
         c
+    }
+
+    /// Creates a treemap chart with the given theme.
+    pub fn new_with_theme(series_list: Vec<Series>, theme: &str) -> TreemapChart {
+        Self::new_with_resolved_theme(series_list, get_theme(theme))
     }
 
     /// Creates a treemap chart with the default theme.
@@ -262,19 +283,44 @@ impl TreemapChart {
             c.item_gap = v;
         }
         if let Some(arr) = value.get("series_data").and_then(|v| v.as_array()) {
-            c.series_data = arr.iter().filter_map(parse_node).collect();
+            let mut series_data = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(node) = parse_node(item)? {
+                    series_data.push(node);
+                }
+            }
+            c.series_data = series_data;
         }
         c.fill_default();
         Ok(c)
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
     pub fn canvas(&self) -> canvas::Result<canvas::Canvas> {
+        if !self.series_data.is_empty() {
+            super::sunburst_chart::validate_tree_limits(&self.series_data)?;
+        } else {
+            super::limits::charge_nodes(self.series_list.len())?;
+        }
         let mut c = self.new_canvas();
         let top = self.render_header(&mut c);
 
@@ -319,7 +365,16 @@ impl TreemapChart {
         if nodes.is_empty() {
             return Ok(c);
         }
-        let grand_total: f32 = nodes.iter().map(|n| n.value).sum();
+        let grand_sum: f32 = nodes.iter().map(|n| n.value).sum();
+        let grand_total = if grand_sum.is_finite() {
+            grand_sum
+        } else {
+            nodes
+                .iter()
+                .map(|n| f64::from(n.value))
+                .sum::<f64>()
+                .min(f64::from(f32::MAX)) as f32
+        };
         let formatter = &self.series.label.formatter;
         let value_label = |name: &str, value: f32| -> String {
             if formatter.is_empty() {
@@ -329,7 +384,11 @@ impl TreemapChart {
                     series_name: name.to_string(),
                     category_name: name.to_string(),
                     value,
-                    percentage: value / grand_total,
+                    percentage: if grand_total > 0.0 {
+                        (f64::from(value) / f64::from(grand_total)) as f32
+                    } else {
+                        0.0
+                    },
                     formatter: formatter.clone(),
                 }
                 .format()
@@ -367,13 +426,24 @@ impl TreemapChart {
                     .partial_cmp(&a.area)
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            let total: f32 = items.iter().map(|it| it.area).sum();
-            if total <= 0.0 {
+            let total_f32: f32 = items.iter().map(|it| it.area).sum();
+            if total_f32 <= 0.0 || total_f32.is_nan() {
                 return;
             }
-            let area = w * h;
-            for it in &mut items {
-                it.area = it.area / total * area;
+            let area_f32 = w * h;
+            if total_f32.is_finite() && area_f32.is_finite() {
+                for it in &mut items {
+                    it.area = it.area / total_f32 * area_f32;
+                }
+            } else {
+                let total: f64 = items.iter().map(|it| f64::from(it.area)).sum();
+                if !total.is_finite() || total <= 0.0 {
+                    return;
+                }
+                let area = f64::from(w) * f64::from(h);
+                for it in &mut items {
+                    it.area = (f64::from(it.area) / total * area) as f32;
+                }
             }
             let mut rects: Vec<TmRect> = vec![];
             squarify(&items, x, y, w, h, &mut rects);
@@ -532,8 +602,9 @@ impl TreemapChart {
         let font_size = self.series.label.font.size.max(10.0);
         let font_color = self.series.label.font.color;
         let anim_class = self.animation.as_ref().map(|_| "treemap-anim".to_string());
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
 
-        for r in &rects {
+        for (idx, r) in rects.iter().enumerate() {
             let rx = r.x + half_gap;
             let ry = r.y + half_gap;
             let rw = (r.w - self.item_gap).max(0.0);
@@ -547,12 +618,13 @@ impl TreemapChart {
                 .show
                 .then(|| format!("{}: {}", r.name, r.value_str));
             let mut class = anim_class.clone();
-            if tooltip_text.is_some() {
+            if show_css_tip && tooltip_text.is_some() {
                 class = Some(match class {
                     Some(c) => format!("{c} ct-trigger"),
                     None => "ct-trigger".to_string(),
                 });
             }
+            let anim_style = self.animation.as_ref().map(|a| a.delay_style(idx));
             content_c.rect(Rect {
                 fill: Some(r.color.into()),
                 left: rx,
@@ -560,6 +632,7 @@ impl TreemapChart {
                 width: rw,
                 height: rh,
                 class,
+                style: anim_style.clone(),
                 title: tooltip_text.clone(),
                 dataset: vec![
                     ("series".to_string(), r.name.clone()),
@@ -567,7 +640,7 @@ impl TreemapChart {
                 ],
                 ..Default::default()
             });
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 content_c.text(Text {
                     text,
                     class: Some("ct-tip".to_string()),
@@ -628,6 +701,7 @@ impl TreemapChart {
                 text_anchor: Some("middle".to_string()),
                 dominant_baseline: Some("central".to_string()),
                 class: anim_class.clone(),
+                style: anim_style.clone(),
                 ..Default::default()
             });
 
@@ -643,6 +717,7 @@ impl TreemapChart {
                     text_anchor: Some("middle".to_string()),
                     dominant_baseline: Some("central".to_string()),
                     class: anim_class.clone(),
+                    style: anim_style,
                     ..Default::default()
                 });
             }
@@ -652,12 +727,16 @@ impl TreemapChart {
         if let Some(ref anim) = self.animation {
             css.push_str(&format!(
                 "@keyframes treemap-fade{{from{{opacity:0}}to{{opacity:1}}}} \
-                 .treemap-anim{{animation:treemap-fade {}ms {} both}} ",
+                 .treemap-anim{{animation:treemap-fade {}ms {} both}} {}",
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {

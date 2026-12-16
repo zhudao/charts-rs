@@ -92,7 +92,10 @@ pub(crate) fn draw_sparkline(
     kind: SparklineType,
     color: Color,
     area: Box,
+    anim: Option<(&str, &str)>,
 ) {
+    let anim_class = anim.map(|(cls, _)| cls.to_string());
+    let anim_style = anim.map(|(_, sty)| sty.to_string());
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let present = |value: &f32| value.is_finite() && *value != NIL_VALUE;
     let (lowest, highest) = values
@@ -137,6 +140,9 @@ pub(crate) fn draw_sparkline(
                     color: Some(color),
                     stroke_width: 1.5,
                     points: points.clone(),
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
+                    ..Default::default()
                 });
             }
             // A dot on the last value, and on a value that stands alone
@@ -158,6 +164,8 @@ pub(crate) fn draw_sparkline(
                     cx: point.x,
                     cy: point.y,
                     r: 2.0,
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
                     ..Default::default()
                 });
             }
@@ -184,6 +192,8 @@ pub(crate) fn draw_sparkline(
                     top: zero.min(y),
                     width: bar,
                     height: (zero - y).abs().max(0.5),
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
                     ..Default::default()
                 });
             }
@@ -245,12 +255,16 @@ impl TableChart {
     fn fill_option(&mut self, data: &str) -> canvas::Result<serde_json::Value> {
         let data: serde_json::Value = serde_json::from_str(data)?;
         super::schema::validate(&data, &[super::schema::TABLE_FIELDS])?;
-        let theme = get_string_from_value(&data, "theme").unwrap_or_default();
-        super::base::check_theme_name(&theme)?;
+        let theme = super::theme::resolve_option_theme(&data)?;
         if let Some(compact) = get_bool_from_value(&data, "compact") {
             self.compact = compact;
         }
-        self.fill_theme(get_theme(&theme));
+        if let Some(text_as_paths) = get_bool_from_value(&data, "text_as_paths") {
+            self.text_as_paths = text_as_paths;
+        }
+        let dark_theme = super::theme::resolve_option_dark_theme(&data, &theme)?;
+        self.fill_theme(theme);
+        self.dark_theme = dark_theme;
 
         if let Some(width) = get_f32_from_value(&data, "width") {
             self.width = width;
@@ -448,6 +462,10 @@ impl TableChart {
             self.sketch = sketch;
             self.explicit_sketch = true;
         }
+        if let Some(anim) = get_animation_from_value(&data, "animation") {
+            self.animation = anim;
+            self.explicit_animation = true;
+        }
         Ok(data)
     }
     /// Creates a table chart from json.
@@ -476,6 +494,7 @@ impl TableChart {
         table
     }
     fn fill_theme(&mut self, t: Arc<Theme>) {
+        self.applied_theme = Some(Arc::clone(&t));
         self.font_family.clone_from(&t.font_family);
         self.width = t.width;
         self.background_color = t.background_color;
@@ -565,11 +584,17 @@ impl TableChart {
         title_height
     }
     /// Draws a sparkline in `area` of `c`.
-    fn render_sparkline(&self, c: &mut Canvas, sparkline: &TableSparkline, area: Box) {
+    fn render_sparkline(
+        &self,
+        c: &mut Canvas,
+        sparkline: &TableSparkline,
+        area: Box,
+        anim: Option<(&str, &str)>,
+    ) {
         let color = self
             .sparkline_color
             .unwrap_or_else(|| get_color(&self.series.colors, 0));
-        draw_sparkline(c, &sparkline.values, self.sparkline_type, color, area);
+        draw_sparkline(c, &sparkline.values, self.sparkline_type, color, area, anim);
     }
     /// Converts table chart to svg. The table sizes itself to its content;
     /// the rendered height is the `height` attribute of the returned svg.
@@ -582,10 +607,94 @@ impl TableChart {
         Ok(self.layout()?.0)
     }
 
+    pub(crate) fn to_dark_pass(&self, dark: &Arc<Theme>) -> Self {
+        let light = self
+            .applied_theme
+            .clone()
+            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        let mut dc = self.clone();
+        dc.base.applied_theme = Some(Arc::clone(dark));
+        dc.is_light = dark.is_light;
+        if dc.background_color == light.background_color {
+            dc.background_color = dark.background_color;
+        }
+        if dc.title.font.color == light.title.font.color {
+            dc.title.font.color = dark.title.font.color;
+        }
+        if dc.sub_title.font.color == light.sub_title.font.color {
+            dc.sub_title.font.color = dark.sub_title.font.color;
+        }
+        if dc.series.colors == light.series.colors {
+            dc.series.colors.clone_from(&dark.series.colors);
+        }
+        if dc.header.font.color == light.sub_title.font.color {
+            dc.header.font.color = dark.sub_title.font.color;
+        }
+        if dc.header.background_color == light.table_header_color {
+            dc.header.background_color = dark.table_header_color;
+        }
+        if dc.body.font.color == light.sub_title.font.color {
+            dc.body.font.color = dark.sub_title.font.color;
+        }
+        if dc.body.background_colors == light.table_body_colors {
+            dc.body
+                .background_colors
+                .clone_from(&dark.table_body_colors);
+        }
+        if dc.border_color == light.table_border_color {
+            dc.border_color = dark.table_border_color;
+        }
+        if dc.texts.len() == light.texts.len() {
+            for (dst, (lt, dt)) in dc
+                .texts
+                .iter_mut()
+                .zip(light.texts.iter().zip(dark.texts.iter()))
+            {
+                if dst.font.color == lt.font.color {
+                    dst.font.color = dt.font.color;
+                }
+            }
+        }
+        dc
+    }
+
     /// Renders the svg and returns it with the computed (auto-sized) height.
     pub(crate) fn render(&self) -> canvas::Result<(String, f32)> {
-        let (c, height) = self.layout()?;
-        Ok((c.svg()?, height))
+        let Some(ref dark_theme) = self.dark_theme else {
+            let (c, height) = self.layout()?;
+            return Ok((c.svg()?, height));
+        };
+        if super::adaptive::in_dual_pass_mode() {
+            let (c, height) = self.layout()?;
+            return Ok((c.svg()?, height));
+        }
+
+        let light_theme = self
+            .applied_theme
+            .clone()
+            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        super::adaptive::check_themes_geometry_compatible(&light_theme, dark_theme)?;
+
+        let compact = self.compact;
+        let mut light_chart = self.clone();
+        light_chart.dark_theme = None;
+        light_chart.compact = false;
+
+        let mut dark_chart = self.to_dark_pass(dark_theme);
+        dark_chart.dark_theme = None;
+        dark_chart.compact = false;
+
+        let (light_svg, height, dark_svg) =
+            super::adaptive::with_dual_pass_mode(|| -> canvas::Result<(String, f32, String)> {
+                let (lc, lh) = light_chart.layout()?;
+                let l_svg = lc.svg()?;
+                let (dc, _dh) = dark_chart.layout()?;
+                let d_svg = dc.svg()?;
+                Ok((l_svg, lh, d_svg))
+            })?;
+
+        let merged = super::adaptive::merge_adaptive_svg(&light_svg, &dark_svg, compact)?;
+        Ok((merged, height))
     }
 
     /// Lays the table out and returns its canvas with the computed
@@ -746,21 +855,27 @@ impl TableChart {
                 }
             }
             let row_height = line_height * count as f32 + padding;
+            let anim_class = self.animation.as_ref().map(|_| "table-anim".to_string());
+            let anim_style = self.animation.as_ref().map(|a| a.delay_style(i));
 
             c.rect(Rect {
                 fill: Some(bg_color.into()),
                 top,
                 width: c.width(),
                 height: row_height,
+                class: anim_class.clone(),
+                style: anim_style.clone(),
                 ..Default::default()
             });
-            if !self.border_color.is_transparent() {
+            if !self.border_color.is_transparent() || super::adaptive::in_dual_pass_mode() {
                 c.line(Line {
                     color: Some(self.border_color),
                     stroke_width: self.border_width.unwrap_or(1.0),
                     top,
                     right: c.width(),
                     bottom: top,
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
                     ..Default::default()
                 });
             }
@@ -786,6 +901,8 @@ impl TableChart {
                             top: top + 1.0,
                             width: span_width,
                             height: row_height - 1.0,
+                            class: anim_class.clone(),
+                            style: anim_style.clone(),
                             ..Default::default()
                         });
                     }
@@ -808,6 +925,7 @@ impl TableChart {
                             right: left + span_width - row_padding.right,
                             bottom: top + line_height * 0.85,
                         },
+                        anim_class.as_deref().zip(anim_style.as_deref()),
                     );
                 }
                 for (index, item) in content_list.iter().enumerate() {
@@ -840,6 +958,8 @@ impl TableChart {
                         dx,
                         x: Some(left),
                         y: Some(top + line_height * index as f32),
+                        class: anim_class.clone(),
+                        style: anim_style.clone(),
                         ..Default::default()
                     });
                 }
@@ -880,7 +1000,17 @@ impl TableChart {
             );
         }
 
-        Ok((c, height))
+        if let Some(ref anim) = self.animation {
+            let css = format!(
+                "@keyframes table-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .table-anim{{animation:table-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            );
+            Ok((c.with_style(&css), height))
+        } else {
+            Ok((c, height))
+        }
     }
 }
 

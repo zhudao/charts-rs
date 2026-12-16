@@ -36,6 +36,7 @@ use super::SvgbobChart;
 #[cfg(feature = "wavedrom")]
 use super::WaveDromChart;
 use super::color::Color;
+use super::diagram_lang::{DiagramLanguage, repair_diagram_text};
 use super::error::{Error, Result};
 use super::theme::list_themes;
 use super::util::MAX_AXIS_PRECISION;
@@ -44,7 +45,7 @@ use super::{
     GanttChart, GaugeChart, GraphChart, HeatmapChart, HistogramChart, HorizontalBarChart,
     LineChart, LinesChart, MapChart, MultiChart, ParallelChart, PieChart, PolarBarChart,
     RadarChart, SankeyChart, ScatterChart, StatChart, SunburstChart, TableChart, ThemeRiverChart,
-    TimelineChart, TreeChart, TreemapChart, WaterfallChart, WordCloudChart,
+    TimelineChart, TreeChart, TreemapChart, VennChart, WaterfallChart, WordCloudChart,
 };
 
 /// Largest accepted split / tick count. Each tick costs a grid line and a
@@ -62,6 +63,8 @@ pub(crate) enum Kind {
     Number,
     /// A finite number greater than 0 (widths, heights, radii).
     Size,
+    /// A finite non-negative number (`>= 0`).
+    NonNegative,
     /// A non-negative integer.
     Uint,
     /// A non-negative integer up to [`MAX_COUNT`].
@@ -72,8 +75,13 @@ pub(crate) enum Kind {
     /// JSON `null`.
     Null,
     String,
-    /// A registered theme name (or `""` for the default theme).
+    /// A registered theme name (or `""` for the default theme), or an inline
+    /// theme override object.
     Theme,
+    /// A dark theme name (or `""` for default) or inline color-only override object.
+    DarkTheme,
+    /// A registered theme name string (or `""` for the default theme).
+    ThemeName,
     /// A `"YYYY-MM-DD"` date string.
     Date,
     /// A string accepted by [`Color::parse`].
@@ -237,14 +245,139 @@ static TEXT_FIELDS: &[Field] = &[
 ];
 
 static ANIMATION_FIELDS: &[Field] = &[
-    f("duration", Kind::Uint),
+    f("duration_ms", Kind::Uint),
+    f("stagger_ms", Kind::Uint),
     f("easing", Kind::String),
+    f("duration", Kind::Uint),
     f("delay", Kind::Uint),
+];
+static ANIMATION_KIND: Kind = Kind::AnyOf(&[Kind::Bool, Kind::Object(ANIMATION_FIELDS)]);
+
+/// Override fields accepted inside an inline `dark_theme` JSON object (color
+/// and polarity overrides only; geometry/typography fields are rejected).
+pub(crate) static DARK_THEME_OBJECT_FIELDS: &[Field] = &[
+    f("extends", Kind::ThemeName),
+    f("is_light", Kind::Bool),
+    f("background_color", Kind::Color),
+    f("title_font_color", Kind::Color),
+    f("sub_title_font_color", Kind::Color),
+    f("legend_font_color", Kind::Color),
+    f("x_axis_stroke_color", Kind::Color),
+    f("x_axis_font_color", Kind::Color),
+    f("y_axis_stroke_color", Kind::Color),
+    f("y_axis_font_color", Kind::Color),
+    f("grid_stroke_color", Kind::Color),
+    f("series_colors", Kind::ColorArray),
+    f("series_label_font_color", Kind::Color),
+    f("table_header_color", Kind::Color),
+    f("table_body_colors", Kind::ColorArray),
+    f("table_border_color", Kind::Color),
+];
+
+/// Override fields accepted inside an inline `theme` JSON object.
+pub(crate) static THEME_OBJECT_FIELDS: &[Field] = &[
+    f("extends", Kind::ThemeName),
+    f("is_light", Kind::Bool),
+    f("font_family", Kind::String),
+    f("margin", Kind::Margin),
+    f("width", Kind::Size),
+    f("height", Kind::Size),
+    f("background_color", Kind::Color),
+    f("title_text", Kind::String),
+    f("title_font_size", Kind::Number),
+    f("title_font_color", Kind::Color),
+    f("title_font_weight", Kind::String),
+    f("title_margin", Kind::Margin),
+    f("title_align", Kind::Enum(ALIGN)),
+    f("title_height", Kind::Number),
+    f("sub_title_text", Kind::String),
+    f("sub_title_font_size", Kind::Number),
+    f("sub_title_font_color", Kind::Color),
+    f("sub_title_font_weight", Kind::String),
+    f("sub_title_margin", Kind::Margin),
+    f("sub_title_align", Kind::Enum(ALIGN)),
+    f("sub_title_height", Kind::Number),
+    f("legend_font_size", Kind::Number),
+    f("legend_font_color", Kind::Color),
+    f("legend_font_weight", Kind::String),
+    f("legend_align", Kind::Enum(ALIGN)),
+    f("legend_margin", Kind::Margin),
+    f(
+        "legend_category",
+        Kind::Enum(&["normal", "rect", "round_rect", "circle"]),
+    ),
+    f("legend_show", Kind::Bool),
+    f(
+        "legend_position",
+        Kind::Enum(&["top", "bottom", "left", "right"]),
+    ),
+    f("x_axis_height", Kind::Number),
+    f("x_axis_stroke_color", Kind::Color),
+    f("x_axis_stroke_width", Kind::Number),
+    f("x_axis_font_size", Kind::Number),
+    f("x_axis_font_color", Kind::Color),
+    f("x_axis_font_weight", Kind::String),
+    f("x_axis_name_gap", Kind::Number),
+    f("x_axis_name_rotate", Kind::Number),
+    f("x_axis_margin", Kind::Margin),
+    f("x_boundary_gap", Kind::Bool),
+    f(
+        "x_axis_label_overflow",
+        Kind::Enum(&["thin", "rotate", "ellipsis"]),
+    ),
+    f("x_axis_type", Kind::Enum(&["category", "value", "time"])),
+    f("x_axis_min", Kind::XValue),
+    f("x_axis_max", Kind::XValue),
+    f("x_axis_formatter", Kind::String),
+    f("x_axis_time_offset", Kind::Number),
+    f("x_axis_title", Kind::String),
+    f("x_axis_hidden", Kind::Bool),
+    f("y_axis_font_size", Kind::Number),
+    f("y_axis_font_color", Kind::Color),
+    f("y_axis_font_weight", Kind::String),
+    f("y_axis_stroke_color", Kind::Color),
+    f("y_axis_stroke_width", Kind::Number),
+    f("y_axis_width", Kind::Number),
+    f("y_axis_split_number", Kind::Count),
+    f("y_axis_name_gap", Kind::Number),
+    f("y_axis_name_align", Kind::Enum(ALIGN)),
+    f("y_axis_margin", Kind::Margin),
+    f("y_axis_formatter", Kind::String),
+    f(
+        "y_axis_precision",
+        Kind::IntRange(0, MAX_AXIS_PRECISION as u64),
+    ),
+    f("y_axis_min", Kind::Number),
+    f("y_axis_max", Kind::Number),
+    f("y_axis_scale", Kind::Scale),
+    f("y_axis_title", Kind::String),
+    f("y_axis_inverse", Kind::Bool),
+    f("grid_stroke_color", Kind::Color),
+    f("grid_stroke_width", Kind::Number),
+    f("grid_stroke_dash_array", Kind::String),
+    f("grid_left", Kind::Number),
+    f("grid_right", Kind::Number),
+    f("series_stroke_width", Kind::Number),
+    f("series_colors", Kind::ColorArray),
+    f("series_symbol", Kind::Object(SYMBOL_FIELDS)),
+    f("series_smooth", Kind::Bool),
+    f("series_fill", Kind::Bool),
+    f("series_fill_opacity", Kind::Number),
+    f("series_label_font_size", Kind::Number),
+    f("series_label_font_color", Kind::Color),
+    f("series_label_font_weight", Kind::String),
+    f("series_label_formatter", Kind::String),
+    f("series_label_hide_overlap", Kind::Bool),
+    f("texts", Kind::ArrayOf(TEXT_FIELDS)),
+    f("table_header_color", Kind::Color),
+    f("table_body_colors", Kind::ColorArray),
+    f("table_border_color", Kind::Color),
 ];
 
 /// The fields every chart shares (`ChartBase`).
 pub(crate) static BASE_FIELDS: &[Field] = &[
     f("theme", Kind::Theme),
+    f("dark_theme", Kind::DarkTheme),
     f("width", Kind::Size),
     f("height", Kind::Size),
     f("x", Kind::Number),
@@ -278,6 +411,7 @@ pub(crate) static BASE_FIELDS: &[Field] = &[
     f("legend_show", Kind::Bool),
     f("empty_text", Kind::String),
     f("compact", Kind::Bool),
+    f("text_as_paths", Kind::Bool),
     f(
         "legend_position",
         Kind::Enum(&["top", "bottom", "left", "right"]),
@@ -324,7 +458,7 @@ pub(crate) static BASE_FIELDS: &[Field] = &[
     f("series_smooth", Kind::Bool),
     f("series_fill", Kind::Bool),
     f("series_fill_opacity", Kind::Number),
-    f("animation", Kind::Object(ANIMATION_FIELDS)),
+    f("animation", ANIMATION_KIND),
     f("sketch", SKETCH_KIND),
     f("tooltip_show", Kind::Bool),
     f("tooltip_font_size", Kind::Number),
@@ -369,9 +503,10 @@ static VIOLIN_SERIES_FIELDS: &[Field] = &[
 pub(crate) static BOX_PLOT_FIELDS: &[Field] = &[
     f("box_series", Kind::ArrayOf(BOX_SERIES_FIELDS)),
     f("violin_series", Kind::ArrayOf(VIOLIN_SERIES_FIELDS)),
-    f("box_style", Kind::Enum(&["box", "violin"])),
+    f("box_style", Kind::Enum(&["box", "violin", "ridgeline"])),
     f("inner_box_show", Kind::Bool),
     f("bandwidth", Kind::Size),
+    f("ridgeline_overlap", Kind::NumberRange(0.0, 1.0)),
 ];
 
 static DOW_LABEL: Kind = Kind::IntRange(0, 6);
@@ -718,6 +853,10 @@ static TREE_NODE_FIELDS: &[Field] = &[
 ];
 pub(crate) static SUNBURST_FIELDS: &[Field] = &[
     f("series_data", Kind::ArrayOf(TREE_NODE_FIELDS)),
+    f("folded", Kind::String),
+    f("layout", Kind::Enum(&["sunburst", "icicle"])),
+    f("icicle_orient", Kind::Enum(&["top_down", "bottom_up"])),
+    f("min_frame_width", Kind::NumberRange(0.0, 10_000.0)),
     f("radius", Kind::Number),
     f("inner_radius", Kind::Number),
     f("start_angle", Kind::Number),
@@ -742,6 +881,7 @@ static CELL_STYLE_FIELDS: &[Field] = &[
 /// The table chart does not embed `ChartBase`, so this is its full field set.
 pub(crate) static TABLE_FIELDS: &[Field] = &[
     f("theme", Kind::Theme),
+    f("dark_theme", Kind::DarkTheme),
     f("width", Kind::Size),
     f("height", Kind::Size),
     f("x", Kind::Number),
@@ -785,6 +925,8 @@ pub(crate) static TABLE_FIELDS: &[Field] = &[
     f("cell_styles", Kind::ArrayOf(CELL_STYLE_FIELDS)),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("compact", Kind::Bool),
+    f("text_as_paths", Kind::Bool),
+    f("animation", ANIMATION_KIND),
     f("sketch", SKETCH_KIND),
 ];
 
@@ -794,6 +936,7 @@ pub(crate) static TABLE_FIELDS: &[Field] = &[
 pub(crate) static MERMAID_FIELDS: &[Field] = &[
     f("source", Kind::String),
     f("theme", Kind::Theme),
+    f("dark_theme", Kind::DarkTheme),
     f("width", Kind::Size),
     f("height", Kind::Size),
     f("x", Kind::Number),
@@ -817,15 +960,19 @@ pub(crate) static MERMAID_FIELDS: &[Field] = &[
     f("sub_title_height", Kind::Number),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("compact", Kind::Bool),
+    f("text_as_paths", Kind::Bool),
+    f("animation", ANIMATION_KIND),
     f("sketch", SKETCH_KIND),
+    f("tooltip_show", Kind::Bool),
     f("allow_links", Kind::Bool),
     f("theme_variables", Kind::ScalarMap),
 ];
 
 /// Graphviz DOT diagram fields; shares the same chart chrome / header /
-static DIAGRAM_SOURCE_FIELDS: [Field; 27] = [
+static DIAGRAM_SOURCE_FIELDS: [Field; 31] = [
     f("source", Kind::String),
     f("theme", Kind::Theme),
+    f("dark_theme", Kind::DarkTheme),
     f("width", Kind::Size),
     f("height", Kind::Size),
     f("x", Kind::Number),
@@ -849,7 +996,10 @@ static DIAGRAM_SOURCE_FIELDS: [Field; 27] = [
     f("sub_title_height", Kind::Number),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("compact", Kind::Bool),
+    f("text_as_paths", Kind::Bool),
+    f("animation", ANIMATION_KIND),
     f("sketch", SKETCH_KIND),
+    f("tooltip_show", Kind::Bool),
     f("allow_links", Kind::Bool),
 ];
 
@@ -898,6 +1048,21 @@ pub(crate) static TREEMAP_FIELDS: &[Field] = &[
     f("series_data", Kind::ArrayOf(TREE_NODE_FIELDS)),
 ];
 
+static VENN_DATA_FIELDS: &[Field] = &[
+    f("sets", Kind::StringArray),
+    f("value", Kind::Number),
+    f("label", Kind::String),
+    f("color", Kind::Color),
+];
+pub(crate) static VENN_FIELDS: &[Field] = &[
+    f("data", Kind::ArrayOf(VENN_DATA_FIELDS)),
+    f("proportional", Kind::Bool),
+    f("label_show", Kind::Bool),
+    f("fill_opacity", Kind::NumberRange(0.0, 1.0)),
+    f("stroke_width", Kind::NonNegative),
+    f("value_formatter", Kind::String),
+];
+
 static WATERFALL_DATUM: Kind =
     Kind::AnyOf(&[Kind::Number, Kind::Tuple(&[Kind::Number, Kind::Bool])]);
 pub(crate) static WATERFALL_FIELDS: &[Field] = &[
@@ -929,11 +1094,14 @@ pub(crate) static WORD_CLOUD_FIELDS: &[Field] = &[
 
 pub(crate) static MULTI_FIELDS: &[Field] = &[
     f("theme", Kind::Theme),
+    f("dark_theme", Kind::DarkTheme),
     f("margin", Kind::Margin),
     f("gap", Kind::Number),
     f("background_color", Kind::Color),
     f("child_charts", Kind::Array),
     f("compact", Kind::Bool),
+    f("text_as_paths", Kind::Bool),
+    f("animation", ANIMATION_KIND),
     f("sketch", SKETCH_KIND),
     f("texts", Kind::ArrayOf(TEXT_FIELDS)),
     f("align_plots", Kind::Bool),
@@ -980,6 +1148,10 @@ pub struct ValidationIssue {
     /// 1-based source line number for Mermaid syntax errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Stable machine-readable construct or limit tag (e.g. `"mermaid.journey"`,
+    /// `"plantuml.legacy_activity"`, `"limit.max_nodes"`), when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -1069,6 +1241,7 @@ impl IssueSink<'_> {
                 expected: Some(what_str),
                 suggestion: None,
                 line: None,
+                feature: None,
             }
         });
     }
@@ -1105,7 +1278,7 @@ pub(crate) fn validate(value: &serde_json::Value, tables: &[&[Field]]) -> Result
             issues: &mut issues,
             limit: 1,
         };
-        collect_object(value, all_tables, &mut path, &mut sink);
+        collect_object(value, all_tables, &mut path, &mut sink, 0, 0);
     });
     match issues.into_iter().next() {
         Some(issue) => Err(params(issue.message)),
@@ -1128,13 +1301,52 @@ fn lookup<'a>(tables: &[&'a [Field]], key: &str) -> Option<&'a Field> {
     None
 }
 
+fn check_collection_nesting(
+    path: &[PathPart<'_>],
+    sink: &mut IssueSink<'_>,
+    tree_depth: usize,
+    json_depth: usize,
+) -> bool {
+    let Some(lim) = super::limits::active_limits() else {
+        return false;
+    };
+    let max_nesting = lim.max_nesting_depth;
+    let max_json_depth = max_nesting.saturating_mul(2).saturating_add(8);
+    if tree_depth > max_nesting || json_depth > max_json_depth {
+        if sink.is_probe() {
+            sink.mark_failed();
+        } else {
+            let observed = if tree_depth > max_nesting {
+                tree_depth
+            } else {
+                json_depth
+            };
+            sink.push_raw(|| ValidationIssue {
+                code: "limit_exceeded",
+                path: format_path(path),
+                message: format!(
+                    "nesting depth ({observed}) exceeds max_nesting_depth ({max_nesting})"
+                ),
+                expected: Some(format!("<= {max_nesting}")),
+                suggestion: None,
+                line: None,
+                feature: Some("limit.max_nesting_depth"),
+            });
+        }
+        return true;
+    }
+    false
+}
+
 fn collect_object<'a>(
     value: &'a serde_json::Value,
     tables: &[&[Field]],
     path: &mut Vec<PathPart<'a>>,
     sink: &mut IssueSink<'_>,
+    tree_depth: usize,
+    json_depth: usize,
 ) {
-    if sink.is_full() {
+    if sink.is_full() || check_collection_nesting(path, sink, tree_depth, json_depth) {
         return;
     }
     let Some(obj) = value.as_object() else {
@@ -1154,6 +1366,7 @@ fn collect_object<'a>(
                 expected: Some("a JSON object".to_string()),
                 suggestion: None,
                 line: None,
+                feature: None,
             }
         });
         return;
@@ -1178,6 +1391,7 @@ fn collect_object<'a>(
                     expected: None,
                     suggestion,
                     line: None,
+                    feature: None,
                 }
             });
             continue;
@@ -1187,9 +1401,23 @@ fn collect_object<'a>(
         }
         path.push(PathPart::Key(key.as_str()));
         if let Kind::SelfArray = field.kind {
-            collect_array_of(v, tables, path, sink);
+            collect_array_of(
+                v,
+                tables,
+                path,
+                sink,
+                tree_depth.saturating_add(1),
+                json_depth.saturating_add(1),
+            );
         } else {
-            collect_value(v, field.kind, path, sink);
+            collect_value(
+                v,
+                field.kind,
+                path,
+                sink,
+                tree_depth,
+                json_depth.saturating_add(1),
+            );
         }
         path.pop();
     }
@@ -1200,8 +1428,10 @@ fn collect_array_of<'a>(
     tables: &[&[Field]],
     path: &mut Vec<PathPart<'a>>,
     sink: &mut IssueSink<'_>,
+    tree_depth: usize,
+    json_depth: usize,
 ) {
-    if sink.is_full() {
+    if sink.is_full() || check_collection_nesting(path, sink, tree_depth, json_depth) {
         return;
     }
     let Some(items) = v.as_array() else {
@@ -1214,6 +1444,7 @@ fn collect_array_of<'a>(
                 expected: Some("an array of objects".to_string()),
                 suggestion: None,
                 line: None,
+                feature: None,
             }
         });
         return;
@@ -1223,7 +1454,14 @@ fn collect_array_of<'a>(
             break;
         }
         path.push(PathPart::Index(i));
-        collect_object(item, tables, path, sink);
+        collect_object(
+            item,
+            tables,
+            path,
+            sink,
+            tree_depth,
+            json_depth.saturating_add(1),
+        );
         path.pop();
     }
 }
@@ -1250,13 +1488,37 @@ fn is_valid_date(s: &str) -> bool {
     parts.next().is_none() && (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
+fn validate_theme_name_str(s: &str, path: &[PathPart<'_>], sink: &mut IssueSink<'_>) {
+    if s.is_empty()
+        || list_themes().contains(&s)
+        || super::theme::list_theme_name().iter().any(|t| t == s)
+    {
+        return;
+    }
+    sink.push_raw(|| {
+        let registered = super::theme::list_theme_name();
+        let list = registered.join(", ");
+        ValidationIssue {
+            code: "unknown_theme",
+            path: format_path(path),
+            message: format!("unknown theme `{s}`; registered themes: {list}"),
+            expected: Some(list),
+            suggestion: None,
+            line: None,
+            feature: None,
+        }
+    });
+}
+
 fn collect_value<'a>(
     v: &'a serde_json::Value,
     kind: Kind,
     path: &mut Vec<PathPart<'a>>,
     sink: &mut IssueSink<'_>,
+    tree_depth: usize,
+    json_depth: usize,
 ) {
-    if sink.is_full() {
+    if sink.is_full() || check_collection_nesting(path, sink, tree_depth, json_depth) {
         return;
     }
     match kind {
@@ -1272,6 +1534,18 @@ fn collect_value<'a>(
                 },
                 path,
                 || "a positive number".to_string(),
+            ),
+        },
+        Kind::NonNegative => match v.as_f64() {
+            Some(n) if n.is_finite() && n >= 0.0 => {}
+            _ => sink.push_expect(
+                if v.is_number() {
+                    "out_of_range"
+                } else {
+                    "invalid_type"
+                },
+                path,
+                || "a non-negative number".to_string(),
             ),
         },
         Kind::Uint => {
@@ -1341,27 +1615,38 @@ fn collect_value<'a>(
         Kind::Null => sink.push_expect("invalid_type", path, || "null".to_string()),
         Kind::String if v.is_string() => {}
         Kind::String => sink.push_expect("invalid_type", path, || "a string".to_string()),
-        Kind::Theme => match v.as_str() {
-            Some("") => {}
-            Some(s) => {
-                if !list_themes().contains(&s)
-                    && !super::theme::list_theme_name().iter().any(|t| t == s)
-                {
-                    sink.push_raw(|| {
-                        let registered = super::theme::list_theme_name();
-                        let list = registered.join(", ");
-                        ValidationIssue {
-                            code: "unknown_theme",
-                            path: format_path(path),
-                            message: format!("unknown theme `{s}`; registered themes: {list}"),
-                            expected: Some(list),
-                            suggestion: None,
-                            line: None,
-                        }
-                    });
-                }
-            }
+        Kind::ThemeName => match v.as_str() {
+            Some(s) => validate_theme_name_str(s, path, sink),
             None => sink.push_expect("invalid_type", path, || "a string".to_string()),
+        },
+        Kind::Theme => match v {
+            serde_json::Value::String(s) => validate_theme_name_str(s, path, sink),
+            serde_json::Value::Object(_) => collect_object(
+                v,
+                &[THEME_OBJECT_FIELDS],
+                path,
+                sink,
+                tree_depth,
+                json_depth + 1,
+            ),
+            _ => sink.push_expect("invalid_type", path, || {
+                "a theme name string or inline theme object".to_string()
+            }),
+        },
+        Kind::DarkTheme => match v {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(s) => validate_theme_name_str(s, path, sink),
+            serde_json::Value::Object(_) => collect_object(
+                v,
+                &[DARK_THEME_OBJECT_FIELDS],
+                path,
+                sink,
+                tree_depth,
+                json_depth + 1,
+            ),
+            _ => sink.push_expect("invalid_type", path, || {
+                "a theme name string or inline dark_theme color object".to_string()
+            }),
         },
         Kind::Date => match v.as_str() {
             Some(s) if is_valid_date(s) => {}
@@ -1396,7 +1681,14 @@ fn collect_value<'a>(
         Kind::Margin => {
             if v.is_number() {
             } else if v.is_object() {
-                collect_object(v, &[MARGIN_FIELDS], path, sink);
+                collect_object(
+                    v,
+                    &[MARGIN_FIELDS],
+                    path,
+                    sink,
+                    tree_depth,
+                    json_depth.saturating_add(1),
+                );
             } else {
                 sink.push_expect("invalid_type", path, || {
                     "a number or {left, top, right, bottom}".to_string()
@@ -1419,6 +1711,8 @@ fn collect_value<'a>(
                     ]],
                     path,
                     sink,
+                    tree_depth,
+                    json_depth.saturating_add(1),
                 ),
                 _ => sink.push_expect("invalid_type", path, || {
                     "\"linear\", \"log\", \"log2\", \"log10\" or {type, base}".to_string()
@@ -1479,6 +1773,7 @@ fn collect_value<'a>(
                             expected: Some(expected),
                             suggestion: None,
                             line: None,
+                            feature: None,
                         }
                     });
                 }
@@ -1496,7 +1791,14 @@ fn collect_value<'a>(
                         break;
                     }
                     path.push(PathPart::Index(i));
-                    collect_value(item, *item_kind, path, sink);
+                    collect_value(
+                        item,
+                        *item_kind,
+                        path,
+                        sink,
+                        tree_depth,
+                        json_depth.saturating_add(1),
+                    );
                     path.pop();
                 }
             }
@@ -1509,7 +1811,14 @@ fn collect_value<'a>(
                         break;
                     }
                     path.push(PathPart::Index(i));
-                    collect_value(item, *item_kind, path, sink);
+                    collect_value(
+                        item,
+                        *item_kind,
+                        path,
+                        sink,
+                        tree_depth,
+                        json_depth.saturating_add(1),
+                    );
                     path.pop();
                 }
             }
@@ -1520,7 +1829,7 @@ fn collect_value<'a>(
         Kind::AnyOf(variants) => {
             let matched = variants.iter().any(|&k| {
                 let mut probe = IssueSink::Probe { failed: false };
-                collect_value(v, k, path, &mut probe);
+                collect_value(v, k, path, &mut probe, tree_depth, json_depth);
                 !probe.is_full()
             });
             if matched {
@@ -1552,7 +1861,7 @@ fn collect_value<'a>(
                 None
             };
             if let Some(branch) = preferred {
-                collect_value(v, *branch, path, sink);
+                collect_value(v, *branch, path, sink, tree_depth, json_depth);
             } else {
                 sink.push_expect("invalid_type", path, || {
                     let mut out = String::new();
@@ -1615,8 +1924,22 @@ fn collect_value<'a>(
                 "an array of colors (null keeps the default)".to_string()
             }),
         },
-        Kind::Object(fields) => collect_object(v, &[fields], path, sink),
-        Kind::ArrayOf(fields) => collect_array_of(v, &[fields], path, sink),
+        Kind::Object(fields) => collect_object(
+            v,
+            &[fields],
+            path,
+            sink,
+            tree_depth,
+            json_depth.saturating_add(1),
+        ),
+        Kind::ArrayOf(fields) => collect_array_of(
+            v,
+            &[fields],
+            path,
+            sink,
+            tree_depth,
+            json_depth.saturating_add(1),
+        ),
         // Resolved by `collect_object`, which knows the enclosing tables.
         Kind::SelfArray => {}
         Kind::ScalarMap => match v.as_object() {
@@ -1641,6 +1964,7 @@ fn collect_value<'a>(
                                 expected: Some("a string, number, or boolean".to_string()),
                                 suggestion: None,
                                 line: None,
+                                feature: None,
                             }
                         });
                         path.pop();
@@ -1729,6 +2053,7 @@ const CHART_TYPES: &[&str] = &[
     "timeline",
     "tree",
     "treemap",
+    "venn",
     "waterfall",
     #[cfg(feature = "wavedrom")]
     "wavedrom",
@@ -1780,6 +2105,7 @@ const CHILD_CHART_TYPES: &[&str] = &[
     "timeline",
     "tree",
     "treemap",
+    "venn",
     "waterfall",
     #[cfg(feature = "wavedrom")]
     "wavedrom",
@@ -1788,7 +2114,7 @@ const CHILD_CHART_TYPES: &[&str] = &[
 
 /// Returns all supported chart type names in alphabetical order.
 ///
-/// Includes the 31 core chart types plus `"multi"` composition (32 default
+/// Includes the 32 core chart types plus `"multi"` composition (33 default
 /// names), plus `"mermaid"`, `"dot"`, `"dbml"`, `"wavedrom"`, `"svgbob"`,
 /// `"plantuml"`, `"c4"`, and `"d2"` when those optional features are enabled.
 /// Every returned name is accepted by [`chart_json_schema`] and
@@ -1935,7 +2261,7 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
         #[cfg(feature = "mermaid")]
         "mermaid" => ChartSchemaMeta {
             title: "Mermaid diagram options",
-            description: "Pure-Rust Mermaid diagram renderer supporting 19 diagram types from a Mermaid `source` string.",
+            description: "Pure-Rust Mermaid diagram renderer supporting 21 diagram types from a Mermaid `source` string.",
             tables: [MERMAID_FIELDS, &[]],
             table_count: 1,
             required: &["source"],
@@ -2091,6 +2417,13 @@ fn chart_schema_meta(chart_type: &str) -> Result<ChartSchemaMeta> {
             title: "Treemap chart options",
             description: "Nested rectangular treemap rendered from `series_data` or flat `series_list`.",
             tables: [BASE_FIELDS, TREEMAP_FIELDS],
+            table_count: 2,
+            required: &[],
+        },
+        "venn" => ChartSchemaMeta {
+            title: "Venn diagram options",
+            description: "Area-proportional or classic equal-radius 1–3 set Venn diagram via `data`.",
+            tables: [BASE_FIELDS, VENN_FIELDS],
             table_count: 2,
             required: &[],
         },
@@ -2336,6 +2669,7 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
             ],
         ),
         "treemap" => (true, &[], &["series_data"]),
+        "venn" => (true, &[], &["data", "proportional", "label_show"]),
         "box_plot" => (
             true,
             &[],
@@ -2347,7 +2681,17 @@ fn essential_paths(chart_type: &str) -> (bool, &'static [&'static str], &'static
                 "box_style",
             ],
         ),
-        "sunburst" => (true, &[], &["series_data", "inner_radius"]),
+        "sunburst" => (
+            true,
+            &[],
+            &[
+                "series_data",
+                "folded",
+                "layout",
+                "icicle_orient",
+                "inner_radius",
+            ],
+        ),
         "sankey" => (true, &[], &["nodes", "links", "orient"]),
         "tree" => (true, &[], &["series_data", "orient", "layout"]),
         "graph" => (true, &[], &["nodes", "links", "categories", "layout"]),
@@ -2639,6 +2983,7 @@ impl SchemaBuilder<'_> {
         match kind {
             Kind::Number => serde_json::json!({"type": "number"}),
             Kind::Size => serde_json::json!({"type": "number", "exclusiveMinimum": 0}),
+            Kind::NonNegative => serde_json::json!({"type": "number", "minimum": 0}),
             Kind::Uint => serde_json::json!({"type": "integer", "minimum": 0}),
             Kind::Count => {
                 serde_json::json!({"type": "integer", "minimum": 0, "maximum": MAX_COUNT})
@@ -2655,10 +3000,48 @@ impl SchemaBuilder<'_> {
             Kind::Bool => serde_json::json!({"type": "boolean"}),
             Kind::Null => serde_json::json!({"type": "null"}),
             Kind::String => serde_json::json!({"type": "string"}),
-            Kind::Theme => serde_json::json!({
+            Kind::ThemeName => serde_json::json!({
                 "type": "string",
                 "enum": list_themes(),
             }),
+            Kind::Theme => {
+                let object_schema = if self.level == SchemaLevel::Essential {
+                    serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": true,
+                    })
+                } else {
+                    self.object_schema(THEME_OBJECT_FIELDS, path, Filter::All)
+                };
+                serde_json::json!({
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "enum": list_themes(),
+                        },
+                        object_schema,
+                    ]
+                })
+            }
+            Kind::DarkTheme => {
+                let object_schema = if self.level == SchemaLevel::Essential {
+                    serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": true,
+                    })
+                } else {
+                    self.object_schema(DARK_THEME_OBJECT_FIELDS, path, Filter::All)
+                };
+                serde_json::json!({
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "enum": list_themes(),
+                        },
+                        object_schema,
+                    ]
+                })
+            }
             Kind::Date => serde_json::json!({
                 "type": "string",
                 "format": "date",
@@ -2899,6 +3282,42 @@ pub fn validate_chart_json(
     chart_type: &str,
     options: &serde_json::Value,
 ) -> Result<Vec<ValidationIssue>> {
+    validate_chart_json_inner(chart_type, options, None)
+}
+
+#[allow(dead_code)]
+fn max_source_bytes_for(chart_type: &str, limits: &RenderLimits) -> Option<usize> {
+    match chart_type {
+        "mermaid" => Some(limits.max_mermaid_source),
+        "dot" => Some(limits.max_dot_source),
+        "wavedrom" => Some(limits.max_wavedrom_source),
+        "svgbob" => Some(limits.max_svgbob_source),
+        "c4" => Some(limits.max_c4_source),
+        "dbml" => Some(limits.max_dbml_source),
+        "plantuml" => Some(limits.max_plantuml_source),
+        "d2" => Some(limits.max_d2_source),
+        _ => None,
+    }
+}
+
+fn validate_chart_json_inner(
+    chart_type: &str,
+    options: &serde_json::Value,
+    #[cfg_attr(
+        not(any(
+            feature = "mermaid",
+            feature = "dot",
+            feature = "wavedrom",
+            feature = "svgbob",
+            feature = "c4",
+            feature = "dbml",
+            feature = "plantuml",
+            feature = "d2"
+        )),
+        allow(unused_variables)
+    )]
+    limits: Option<&RenderLimits>,
+) -> Result<Vec<ValidationIssue>> {
     let meta = chart_schema_meta(chart_type)?;
     let mut issues = Vec::new();
     let mut path = Vec::new();
@@ -2907,7 +3326,7 @@ pub fn validate_chart_json(
             issues: &mut issues,
             limit: MAX_VALIDATION_ISSUES,
         };
-        collect_object(options, tables, &mut path, &mut sink);
+        collect_object(options, tables, &mut path, &mut sink, 0, 0);
     });
 
     if let Some(obj) = options.as_object() {
@@ -2923,6 +3342,7 @@ pub fn validate_chart_json(
                     expected: None,
                     suggestion: None,
                     line: None,
+                    feature: None,
                 });
             }
         }
@@ -2943,7 +3363,7 @@ pub fn validate_chart_json(
                     issues: &mut issues,
                     limit: MAX_VALIDATION_ISSUES,
                 };
-                collect_object(child, &[], &mut path, &mut sink);
+                collect_object(child, &[], &mut path, &mut sink, 0, 0);
                 continue;
             };
             let child_type = match obj.get("type") {
@@ -2954,6 +3374,21 @@ pub fn validate_chart_json(
                         path.push(PathPart::Key("type"));
                         let type_path = format_path(&path);
                         let valid = CHILD_CHART_TYPES.join(", ");
+                        let feature = if matches!(
+                            s.as_str(),
+                            "mermaid"
+                                | "dot"
+                                | "dbml"
+                                | "wavedrom"
+                                | "svgbob"
+                                | "plantuml"
+                                | "c4"
+                                | "d2"
+                        ) {
+                            "chart.feature_disabled"
+                        } else {
+                            "chart.unknown_type"
+                        };
                         issues.push(ValidationIssue {
                             code: "invalid_enum",
                             message: format!("field `{type_path}` must be one of {valid}"),
@@ -2961,6 +3396,7 @@ pub fn validate_chart_json(
                             expected: Some(valid),
                             suggestion: None,
                             line: None,
+                            feature: Some(feature),
                         });
                         continue;
                     }
@@ -2976,6 +3412,7 @@ pub fn validate_chart_json(
                         expected: Some("a string".to_string()),
                         suggestion: None,
                         line: None,
+                        feature: None,
                     });
                     continue;
                 }
@@ -2989,7 +3426,7 @@ pub fn validate_chart_json(
                         issues: &mut issues,
                         limit: MAX_VALIDATION_ISSUES,
                     };
-                    collect_object(child, child_tables, &mut path, &mut sink);
+                    collect_object(child, child_tables, &mut path, &mut sink, 0, 0);
                 },
             );
             for &req in child_meta.required {
@@ -3005,6 +3442,7 @@ pub fn validate_chart_json(
                         expected: None,
                         suggestion: None,
                         line: None,
+                        feature: None,
                     });
                     path.pop();
                 }
@@ -3013,6 +3451,7 @@ pub fn validate_chart_json(
             if child_type == "mermaid"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_mermaid_source)
                 && let Err(err) = super::mermaid::mermaid_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3028,6 +3467,7 @@ pub fn validate_chart_json(
             if child_type == "dot"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_dot_source)
                 && let Err(err) = super::dot::dot_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3038,6 +3478,7 @@ pub fn validate_chart_json(
             if child_type == "wavedrom"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_wavedrom_source)
                 && let Err(err) = super::wavedrom::wavedrom_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3053,6 +3494,7 @@ pub fn validate_chart_json(
             if child_type == "svgbob"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_svgbob_source)
                 && let Err(err) = super::svgbob::svgbob_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3068,6 +3510,7 @@ pub fn validate_chart_json(
             if child_type == "c4"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_c4_source)
                 && let Err(err) = super::c4::c4_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3078,6 +3521,7 @@ pub fn validate_chart_json(
             if child_type == "dbml"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_dbml_source)
                 && let Err(err) = super::dbml::dbml_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3088,6 +3532,7 @@ pub fn validate_chart_json(
             if child_type == "plantuml"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_plantuml_source)
                 && let Err(err) = super::plantuml::plantuml_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3099,10 +3544,21 @@ pub fn validate_chart_json(
                 );
                 path.pop();
             }
+            if child_type == "sunburst" && issues.len() < MAX_VALIDATION_ISSUES {
+                path.push(PathPart::Key("folded"));
+                let folded_path = format_path(&path);
+                path.pop();
+                validate_sunburst_folded(obj, folded_path, &mut issues);
+            }
+            if child_type == "venn" && issues.len() < MAX_VALIDATION_ISSUES {
+                let prefix = format_path(&path);
+                validate_venn_object(obj, &prefix, &mut issues);
+            }
             #[cfg(feature = "d2")]
             if child_type == "d2"
                 && issues.len() < MAX_VALIDATION_ISSUES
                 && let Some(src) = obj.get("source").and_then(|v| v.as_str())
+                && limits.is_none_or(|lim| src.len() <= lim.max_d2_source)
                 && let Err(err) = super::d2::d2_validate(src)
             {
                 path.push(PathPart::Key("source"));
@@ -3116,6 +3572,7 @@ pub fn validate_chart_json(
     if chart_type == "mermaid"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_mermaid_source)
         && let Err(err) = super::mermaid::mermaid_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "mermaid_syntax", "source".to_string(), err);
@@ -3125,6 +3582,7 @@ pub fn validate_chart_json(
     if chart_type == "dot"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_dot_source)
         && let Err(err) = super::dot::dot_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "dot_syntax", "source".to_string(), err);
@@ -3134,6 +3592,7 @@ pub fn validate_chart_json(
     if chart_type == "wavedrom"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_wavedrom_source)
         && let Err(err) = super::wavedrom::wavedrom_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "wavedrom_syntax", "source".to_string(), err);
@@ -3143,6 +3602,7 @@ pub fn validate_chart_json(
     if chart_type == "svgbob"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_svgbob_source)
         && let Err(err) = super::svgbob::svgbob_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "svgbob_syntax", "source".to_string(), err);
@@ -3152,6 +3612,7 @@ pub fn validate_chart_json(
     if chart_type == "c4"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_c4_source)
         && let Err(err) = super::c4::c4_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "c4_syntax", "source".to_string(), err);
@@ -3161,6 +3622,7 @@ pub fn validate_chart_json(
     if chart_type == "dbml"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_dbml_source)
         && let Err(err) = super::dbml::dbml_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "dbml_syntax", "source".to_string(), err);
@@ -3170,15 +3632,31 @@ pub fn validate_chart_json(
     if chart_type == "plantuml"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_plantuml_source)
         && let Err(err) = super::plantuml::plantuml_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "plantuml_syntax", "source".to_string(), err);
+    }
+
+    if chart_type == "sunburst"
+        && issues.len() < MAX_VALIDATION_ISSUES
+        && let Some(obj) = options.as_object()
+    {
+        validate_sunburst_folded(obj, "folded".to_string(), &mut issues);
+    }
+
+    if chart_type == "venn"
+        && issues.len() < MAX_VALIDATION_ISSUES
+        && let Some(obj) = options.as_object()
+    {
+        validate_venn_object(obj, "", &mut issues);
     }
 
     #[cfg(feature = "d2")]
     if chart_type == "d2"
         && issues.len() < MAX_VALIDATION_ISSUES
         && let Some(src) = options.get("source").and_then(|v| v.as_str())
+        && limits.is_none_or(|lim| src.len() <= lim.max_d2_source)
         && let Err(err) = super::d2::d2_validate(src)
     {
         push_diagram_validation_issue(&mut issues, "d2_syntax", "source".to_string(), err);
@@ -3186,6 +3664,70 @@ pub fn validate_chart_json(
 
     issues.truncate(MAX_VALIDATION_ISSUES);
     Ok(issues)
+}
+
+fn validate_sunburst_folded(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    folded_path: String,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let has_folded = obj.get("folded").is_some_and(|v| !v.is_null());
+    let has_series_data = obj.get("series_data").is_some_and(|v| !v.is_null());
+    if has_folded && has_series_data {
+        issues.push(ValidationIssue {
+            code: "params",
+            path: folded_path,
+            message: "sunburst chart cannot specify both `series_data` and `folded`".to_string(),
+            expected: Some("either `series_data` or `folded`, not both".to_string()),
+            suggestion: Some("provide either `series_data` or `folded`, not both".to_string()),
+            line: None,
+            feature: None,
+        });
+        return;
+    }
+    if let Some(folded) = obj.get("folded").and_then(|v| v.as_str())
+        && let Err((line, message)) = super::sunburst_chart::validate_folded_syntax(folded)
+    {
+        issues.push(ValidationIssue {
+            code: "params",
+            path: folded_path,
+            message,
+            expected: Some("lines formatted as `frame1;frame2 count`".to_string()),
+            suggestion: None,
+            line,
+            feature: None,
+        });
+    }
+}
+
+fn validate_venn_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(data_val) = obj.get("data") else {
+        return;
+    };
+    let (_, _, venn_issues) = super::venn_chart::inspect_venn_json(data_val);
+    for (subpath, code, message, expected, suggestion) in venn_issues {
+        if issues.len() >= MAX_VALIDATION_ISSUES {
+            break;
+        }
+        let path = if prefix.is_empty() {
+            subpath
+        } else {
+            format!("{prefix}.{subpath}")
+        };
+        issues.push(ValidationIssue {
+            code,
+            path,
+            message,
+            expected,
+            suggestion,
+            line: None,
+            feature: None,
+        });
+    }
 }
 
 #[cfg(any(
@@ -3204,26 +3746,34 @@ fn push_diagram_validation_issue(
     path: String,
     err: Error,
 ) {
-    let (line, message, suggestion) = match err {
+    let (lang, inner_code, line, message, suggestion) = match err {
         #[cfg(feature = "mermaid")]
-        Error::Mermaid { line, message } => (line, message, None),
+        Error::Mermaid { line, message } => ("mermaid", "mermaid", line, message, None),
         #[cfg(feature = "dot")]
-        Error::Dot { line, message } => (line, message, None),
+        Error::Dot { line, message } => ("dot", "dot", line, message, None),
         Error::Diagram {
+            language,
+            code,
             line,
             message,
             suggestion,
-            ..
-        } => (line, message, suggestion),
-        other => (None, other.to_string(), None),
+        } => (language, code, line, message, suggestion),
+        other => ("", other.code(), None, other.to_string(), None),
     };
+    let issue_code = if inner_code == "limit_exceeded" {
+        "limit_exceeded"
+    } else {
+        code
+    };
+    let feature = super::error_codes::classify_diagram_feature(lang, inner_code, &message);
     issues.push(ValidationIssue {
-        code,
+        code: issue_code,
         path,
         message,
         expected: None,
         suggestion,
         line,
+        feature,
     });
 }
 
@@ -3281,6 +3831,7 @@ pub fn render_chart_from_json(chart_type: &str, json: &str) -> Result<String> {
         "timeline" => TimelineChart::from_json(json)?.svg(),
         "tree" => TreeChart::from_json(json)?.svg(),
         "treemap" => TreemapChart::from_json(json)?.svg(),
+        "venn" => VennChart::from_json(json)?.svg(),
         "waterfall" => WaterfallChart::from_json(json)?.svg(),
         #[cfg(feature = "wavedrom")]
         "wavedrom" => WaveDromChart::from_json(json)?.svg(),
@@ -3301,10 +3852,11 @@ pub fn render_chart_from_value(chart_type: &str, options: &serde_json::Value) ->
 }
 
 /// Resource bounds enforced by [`render_chart_from_json_with_limits`],
-/// [`render_chart_from_value_with_limits`], and
-/// [`validate_chart_json_with_limits`].
+/// [`render_chart_from_value_with_limits`],
+/// [`validate_chart_json_with_limits`], [`render_diagram_with_limits`](crate::render_diagram_with_limits),
+/// and [`validate_diagram_with_limits`](crate::validate_diagram_with_limits).
 ///
-/// Designed for HTTP / MCP servers rendering untrusted JSON payloads.
+/// Designed for HTTP / MCP servers rendering untrusted JSON payloads and diagrams.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RenderLimits {
@@ -3331,8 +3883,25 @@ pub struct RenderLimits {
     /// Maximum D2 `source` string length in bytes (default: 64 KiB).
     pub max_d2_source: usize,
     /// Maximum diagram `source` string length in bytes for
-    /// [`render_diagram_with_limits`](crate::render_diagram_with_limits) (default: 64 KiB).
+    /// [`render_diagram_with_limits`](crate::render_diagram_with_limits) and
+    /// [`validate_diagram_with_limits`](crate::validate_diagram_with_limits)
+    /// (default: 64 KiB).
     pub max_diagram_source: usize,
+    /// Maximum total nodes/items across charts, source transpilers, and diagram
+    /// languages (default: 2,000). Accumulated across `multi` children.
+    pub max_nodes: usize,
+    /// Maximum total edges/links across charts, source transpilers, and diagram
+    /// languages (default: 8,000). Accumulated across `multi` children.
+    pub max_edges: usize,
+    /// Maximum hierarchical nesting depth across JSON trees, containers,
+    /// subgraphs, states, and structured inputs (default: 64).
+    pub max_nesting_depth: usize,
+    /// Deterministic computational work budget (step units, never wall-clock)
+    /// shared across layout optimization and density estimation (default: 2,000,000).
+    pub max_layout_work: u64,
+    /// Maximum rendered SVG string byte length allowed from `_with_limits`
+    /// renderers (default: 16 MiB).
+    pub max_svg_bytes: usize,
 }
 
 impl Default for RenderLimits {
@@ -3350,12 +3919,28 @@ impl Default for RenderLimits {
             max_plantuml_source: 64 * 1024,
             max_d2_source: 64 * 1024,
             max_diagram_source: 64 * 1024,
+            max_nodes: 2_000,
+            max_edges: 8_000,
+            max_nesting_depth: 64,
+            max_layout_work: 2_000_000,
+            max_svg_bytes: 16 * 1024 * 1024,
         }
     }
 }
 
-fn count_data_points(value: &serde_json::Value, max: usize, count: &mut usize) {
-    if *count > max {
+fn count_data_points(
+    value: &serde_json::Value,
+    max: usize,
+    depth: usize,
+    max_depth: usize,
+    count: &mut usize,
+    depth_exceeded: &mut bool,
+) {
+    if *count > max || *depth_exceeded {
+        return;
+    }
+    if depth > max_depth {
+        *depth_exceeded = true;
         return;
     }
     match value {
@@ -3365,16 +3950,16 @@ fn count_data_points(value: &serde_json::Value, max: usize, count: &mut usize) {
                 return;
             }
             for item in items {
-                count_data_points(item, max, count);
-                if *count > max {
+                count_data_points(item, max, depth + 1, max_depth, count, depth_exceeded);
+                if *count > max || *depth_exceeded {
                     return;
                 }
             }
         }
         serde_json::Value::Object(map) => {
             for v in map.values() {
-                count_data_points(v, max, count);
-                if *count > max {
+                count_data_points(v, max, depth + 1, max_depth, count, depth_exceeded);
+                if *count > max || *depth_exceeded {
                     return;
                 }
             }
@@ -3415,6 +4000,7 @@ fn check_canvas_sides(
                 expected: Some(format!("<= {}", limits.max_canvas_side)),
                 suggestion: None,
                 line: None,
+                feature: Some("limit.max_canvas_side"),
             });
         }
     }
@@ -3463,7 +4049,542 @@ fn check_source_limit(
             expected: Some(format!("<= {max_bytes} bytes")),
             suggestion: None,
             line: None,
+            feature: Some("limit.max_source_bytes"),
         });
+    }
+}
+
+struct StructuralUsage {
+    nodes: usize,
+    edges: usize,
+    work: u64,
+}
+
+fn check_child_structural_limits(
+    chart_type: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    child_index: Option<usize>,
+    limits: &RenderLimits,
+    usage: &mut StructuralUsage,
+    issues: &mut Vec<ValidationIssue>,
+    limit: usize,
+) {
+    use std::collections::HashSet;
+
+    match chart_type {
+        "graph" => {
+            let mut names: HashSet<&str> = HashSet::new();
+            if let Some(nodes) = obj.get("nodes").and_then(|v| v.as_array()) {
+                for node in nodes {
+                    if let Some(name) = node.get("name").and_then(|v| v.as_str())
+                        && !name.is_empty()
+                    {
+                        names.insert(name);
+                    }
+                }
+            }
+            let mut edges = 0usize;
+            if let Some(links) = obj.get("links").and_then(|v| v.as_array()) {
+                for link in links {
+                    if let (Some(src), Some(dst)) = (
+                        link.get("source").and_then(|v| v.as_str()),
+                        link.get("target").and_then(|v| v.as_str()),
+                    ) && !src.is_empty()
+                        && !dst.is_empty()
+                    {
+                        names.insert(src);
+                        names.insert(dst);
+                        if src != dst {
+                            edges += 1;
+                        }
+                    }
+                }
+            }
+            usage.nodes = usage.nodes.saturating_add(names.len());
+            usage.edges = usage.edges.saturating_add(edges);
+            if usage.nodes > limits.max_nodes && issues.len() < limit {
+                let field = if obj.contains_key("nodes") {
+                    "nodes"
+                } else {
+                    "links"
+                };
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, field),
+                    message: format!(
+                        "node count ({}) exceeds max_nodes ({})",
+                        usage.nodes, limits.max_nodes
+                    ),
+                    expected: Some(format!("<= {}", limits.max_nodes)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_nodes"),
+                });
+            }
+            if usage.edges > limits.max_edges && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "links"),
+                    message: format!(
+                        "edge count ({}) exceeds max_edges ({})",
+                        usage.edges, limits.max_edges
+                    ),
+                    expected: Some(format!("<= {}", limits.max_edges)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_edges"),
+                });
+            }
+        }
+        "sankey" => {
+            let mut names: HashSet<&str> = HashSet::new();
+            if let Some(nodes) = obj.get("nodes").and_then(|v| v.as_array()) {
+                for node in nodes {
+                    if let Some(name) = node.get("name").and_then(|v| v.as_str())
+                        && !name.is_empty()
+                    {
+                        names.insert(name);
+                    }
+                }
+            }
+            let mut edges = 0usize;
+            if let Some(links) = obj.get("links").and_then(|v| v.as_array()) {
+                for link in links {
+                    if let (Some(src), Some(dst), Some(val)) = (
+                        link.get("source").and_then(|v| v.as_str()),
+                        link.get("target").and_then(|v| v.as_str()),
+                        link.get("value").and_then(|v| v.as_f64()),
+                    ) && !src.is_empty()
+                        && !dst.is_empty()
+                        && src != dst
+                        && val.is_finite()
+                        && val > 0.0
+                    {
+                        names.insert(src);
+                        names.insert(dst);
+                        edges += 1;
+                    }
+                }
+            }
+            usage.nodes = usage.nodes.saturating_add(names.len());
+            usage.edges = usage.edges.saturating_add(edges);
+            if usage.nodes > limits.max_nodes && issues.len() < limit {
+                let field = if obj.contains_key("nodes") {
+                    "nodes"
+                } else {
+                    "links"
+                };
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, field),
+                    message: format!(
+                        "node count ({}) exceeds max_nodes ({})",
+                        usage.nodes, limits.max_nodes
+                    ),
+                    expected: Some(format!("<= {}", limits.max_nodes)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_nodes"),
+                });
+            }
+            if usage.edges > limits.max_edges && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "links"),
+                    message: format!(
+                        "edge count ({}) exceeds max_edges ({})",
+                        usage.edges, limits.max_edges
+                    ),
+                    expected: Some(format!("<= {}", limits.max_edges)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_edges"),
+                });
+            }
+        }
+        "chord" => {
+            let mut names: HashSet<&str> = HashSet::new();
+            if let Some(nodes) = obj.get("nodes").and_then(|v| v.as_array()) {
+                for node in nodes {
+                    if let Some(name) = node.get("name").and_then(|v| v.as_str())
+                        && !name.is_empty()
+                    {
+                        names.insert(name);
+                    }
+                }
+            }
+            let mut edges = 0usize;
+            if let Some(links) = obj.get("links").and_then(|v| v.as_array()) {
+                for link in links {
+                    if let (Some(src), Some(dst), Some(val)) = (
+                        link.get("source").and_then(|v| v.as_str()),
+                        link.get("target").and_then(|v| v.as_str()),
+                        link.get("value").and_then(|v| v.as_f64()),
+                    ) && !src.is_empty()
+                        && !dst.is_empty()
+                        && val.is_finite()
+                        && val > 0.0
+                    {
+                        names.insert(src);
+                        names.insert(dst);
+                        edges += 1;
+                    }
+                }
+            }
+            let v = names.len();
+            usage.nodes = usage.nodes.saturating_add(v);
+            usage.edges = usage.edges.saturating_add(edges);
+            let work = (v as u64)
+                .saturating_mul(edges as u64)
+                .saturating_add((v as u64).saturating_mul(v as u64))
+                .saturating_add(edges as u64);
+            usage.work = usage.work.saturating_add(work);
+            if usage.nodes > limits.max_nodes && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "nodes"),
+                    message: format!(
+                        "node count ({}) exceeds max_nodes ({})",
+                        usage.nodes, limits.max_nodes
+                    ),
+                    expected: Some(format!("<= {}", limits.max_nodes)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_nodes"),
+                });
+            }
+            if usage.edges > limits.max_edges && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "links"),
+                    message: format!(
+                        "edge count ({}) exceeds max_edges ({})",
+                        usage.edges, limits.max_edges
+                    ),
+                    expected: Some(format!("<= {}", limits.max_edges)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_edges"),
+                });
+            }
+            if usage.work > limits.max_layout_work && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "links"),
+                    message: format!(
+                        "chord layout work ({}) exceeds max_layout_work ({})",
+                        usage.work, limits.max_layout_work
+                    ),
+                    expected: Some(format!("<= {}", limits.max_layout_work)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_layout_work"),
+                });
+            }
+        }
+        "tree" | "treemap" | "sunburst" => {
+            if let Some(roots) = obj.get("series_data").and_then(|v| v.as_array()) {
+                let mut stack: Vec<(&serde_json::Value, usize)> =
+                    roots.iter().rev().map(|r| (r, 0)).collect();
+                let mut node_count = 0usize;
+                let mut reported_nesting = issues
+                    .iter()
+                    .any(|i| i.feature == Some("limit.max_nesting_depth"));
+                while let Some((node, depth)) = stack.pop() {
+                    if depth > limits.max_nesting_depth {
+                        if !reported_nesting && issues.len() < limit {
+                            issues.push(ValidationIssue {
+                                code: "limit_exceeded",
+                                path: format_child_field(child_index, "series_data"),
+                                message: format!(
+                                    "nesting depth ({depth}) exceeds max_nesting_depth ({})",
+                                    limits.max_nesting_depth
+                                ),
+                                expected: Some(format!("<= {}", limits.max_nesting_depth)),
+                                suggestion: None,
+                                line: None,
+                                feature: Some("limit.max_nesting_depth"),
+                            });
+                            reported_nesting = true;
+                        }
+                        continue;
+                    }
+                    node_count = node_count.saturating_add(1);
+                    if usage.nodes.saturating_add(node_count) > limits.max_nodes {
+                        break;
+                    }
+                    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                        for child in children.iter().rev() {
+                            stack.push((child, depth + 1));
+                        }
+                    }
+                }
+                usage.nodes = usage.nodes.saturating_add(node_count);
+                if usage.nodes > limits.max_nodes && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "series_data"),
+                        message: format!(
+                            "node count ({}) exceeds max_nodes ({})",
+                            usage.nodes, limits.max_nodes
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nodes)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nodes"),
+                    });
+                }
+            } else if chart_type == "sunburst"
+                && let Some(folded) = obj.get("folded").and_then(|v| v.as_str())
+            {
+                let stats = super::sunburst_chart::folded_structural_stats(folded);
+                if stats.max_depth > limits.max_nesting_depth && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "folded"),
+                        message: format!(
+                            "nesting depth ({}) exceeds max_nesting_depth ({})",
+                            stats.max_depth, limits.max_nesting_depth
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nesting_depth)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nesting_depth"),
+                    });
+                }
+                usage.nodes = usage
+                    .nodes
+                    .saturating_add(stats.line_count.max(stats.node_count));
+                if usage.nodes > limits.max_nodes && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "folded"),
+                        message: format!(
+                            "node count ({}) exceeds max_nodes ({})",
+                            usage.nodes, limits.max_nodes
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nodes)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nodes"),
+                    });
+                }
+            } else if chart_type == "treemap"
+                && let Some(series) = obj.get("series_list").and_then(|v| v.as_array())
+            {
+                usage.nodes = usage.nodes.saturating_add(series.len());
+                if usage.nodes > limits.max_nodes && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "series_list"),
+                        message: format!(
+                            "node count ({}) exceeds max_nodes ({})",
+                            usage.nodes, limits.max_nodes
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nodes)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nodes"),
+                    });
+                }
+            }
+        }
+        "word_cloud" => {
+            let count = obj
+                .get("words")
+                .and_then(|v| v.as_array())
+                .map(|words| {
+                    words
+                        .iter()
+                        .filter(|w| {
+                            w.get("name")
+                                .and_then(|n| n.as_str())
+                                .is_some_and(|s| !s.trim().is_empty())
+                                && w.get("value")
+                                    .and_then(|v| v.as_f64())
+                                    .is_some_and(|v| v.is_finite() && v > 0.0)
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            usage.nodes = usage.nodes.saturating_add(count);
+            if usage.nodes > limits.max_nodes && issues.len() < limit {
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, "words"),
+                    message: format!(
+                        "node count ({}) exceeds max_nodes ({})",
+                        usage.nodes, limits.max_nodes
+                    ),
+                    expected: Some(format!("<= {}", limits.max_nodes)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_nodes"),
+                });
+            }
+        }
+        "histogram" => {
+            if let Some(bins) = obj.get("bin_count").and_then(|v| v.as_u64()) {
+                let capped = (bins as usize).min(1000);
+                usage.nodes = usage.nodes.saturating_add(capped);
+                if usage.nodes > limits.max_nodes && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "bin_count"),
+                        message: format!(
+                            "node count ({}) exceeds max_nodes ({})",
+                            usage.nodes, limits.max_nodes
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nodes)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nodes"),
+                    });
+                }
+            }
+        }
+        "scatter" => {
+            if let Some(contour) = obj.get("contour").and_then(|v| v.as_object()) {
+                let raw_levels =
+                    contour.get("levels").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let raw_grid = contour
+                    .get("grid_size")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let levels = if raw_levels == 0 {
+                    4
+                } else {
+                    raw_levels.min(8)
+                };
+                let cells = if raw_grid == 0 {
+                    64
+                } else {
+                    raw_grid.clamp(16, 128)
+                };
+                let stride = if obj.get("bubble").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    3usize
+                } else {
+                    2usize
+                };
+                if let Some(series_list) = obj.get("series_list").and_then(|v| v.as_array()) {
+                    let mut scatter_work = 0u64;
+                    let grid_pts = ((cells + 1) * (cells + 1)) as u64;
+                    let trace_work = (levels * cells * cells) as u64;
+                    for s in series_list {
+                        if let Some(data) = s.get("data").and_then(|v| v.as_array()) {
+                            let mut samples = 0u64;
+                            for chunk in data.chunks_exact(stride) {
+                                if chunk[0].as_f64().is_some_and(f64::is_finite)
+                                    && chunk[1].as_f64().is_some_and(f64::is_finite)
+                                {
+                                    samples += 1;
+                                }
+                            }
+                            if samples >= 8 {
+                                scatter_work = scatter_work
+                                    .saturating_add(samples.saturating_mul(grid_pts))
+                                    .saturating_add(trace_work);
+                            }
+                        }
+                    }
+                    usage.work = usage.work.saturating_add(scatter_work);
+                    if usage.work > limits.max_layout_work && issues.len() < limit {
+                        issues.push(ValidationIssue {
+                            code: "limit_exceeded",
+                            path: format_child_field(child_index, "contour"),
+                            message: format!(
+                                "scatter 2D KDE work ({}) exceeds max_layout_work ({})",
+                                usage.work, limits.max_layout_work
+                            ),
+                            expected: Some(format!("<= {}", limits.max_layout_work)),
+                            suggestion: None,
+                            line: None,
+                            feature: Some("limit.max_layout_work"),
+                        });
+                    }
+                }
+            }
+        }
+        "box_plot" => {
+            let uses_kde = obj
+                .get("box_style")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| {
+                    s.eq_ignore_ascii_case("violin") || s.eq_ignore_ascii_case("ridgeline")
+                });
+            let mut kde_work = 0u64;
+            if let Some(vseries) = obj.get("violin_series").and_then(|v| v.as_array()) {
+                for vs in vseries {
+                    if let Some(rows) = vs.get("data").and_then(|v| v.as_array()) {
+                        for row in rows {
+                            if let Some(vals) = row.as_array() {
+                                let count = vals
+                                    .iter()
+                                    .filter(|x| x.as_f64().is_some_and(f64::is_finite))
+                                    .count() as u64;
+                                if count >= 2 {
+                                    kde_work = kde_work.saturating_add(count.saturating_mul(65));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if uses_kde && let Some(bseries) = obj.get("box_series").and_then(|v| v.as_array()) {
+                for bs in bseries {
+                    if let Some(rows) = bs.get("data").and_then(|v| v.as_array()) {
+                        kde_work =
+                            kde_work.saturating_add((rows.len() as u64).saturating_mul(9 * 65));
+                    }
+                }
+            }
+            usage.work = usage.work.saturating_add(kde_work);
+            if usage.work > limits.max_layout_work && issues.len() < limit {
+                let field = if obj
+                    .get("violin_series")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    "violin_series"
+                } else {
+                    "box_series"
+                };
+                issues.push(ValidationIssue {
+                    code: "limit_exceeded",
+                    path: format_child_field(child_index, field),
+                    message: format!(
+                        "violin 1D KDE work ({}) exceeds max_layout_work ({})",
+                        usage.work, limits.max_layout_work
+                    ),
+                    expected: Some(format!("<= {}", limits.max_layout_work)),
+                    suggestion: None,
+                    line: None,
+                    feature: Some("limit.max_layout_work"),
+                });
+            }
+        }
+        "venn" => {
+            if let Some(data_val) = obj.get("data") {
+                let (entries, sets, _) = super::venn_chart::inspect_venn_json(data_val);
+                let count = entries.max(sets);
+                usage.nodes = usage.nodes.saturating_add(count);
+                if usage.nodes > limits.max_nodes && issues.len() < limit {
+                    issues.push(ValidationIssue {
+                        code: "limit_exceeded",
+                        path: format_child_field(child_index, "data"),
+                        message: format!(
+                            "node count ({}) exceeds max_nodes ({})",
+                            usage.nodes, limits.max_nodes
+                        ),
+                        expected: Some(format!("<= {}", limits.max_nodes)),
+                        suggestion: None,
+                        line: None,
+                        feature: Some("limit.max_nodes"),
+                    });
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3473,6 +4594,7 @@ fn check_limits(
     limits: &RenderLimits,
     issues: &mut Vec<ValidationIssue>,
     limit: usize,
+    validate_structural: bool,
 ) {
     if let Some(obj) = value.as_object() {
         check_canvas_sides(obj, None, limits, issues, limit);
@@ -3496,8 +4618,35 @@ fn check_limits(
 
     if issues.len() < limit {
         let mut points = 0usize;
-        count_data_points(value, limits.max_data_points, &mut points);
-        if points > limits.max_data_points {
+        let mut depth_exceeded = false;
+        let max_json_depth = limits.max_nesting_depth.saturating_mul(2).saturating_add(8);
+        count_data_points(
+            value,
+            limits.max_data_points,
+            0,
+            max_json_depth,
+            &mut points,
+            &mut depth_exceeded,
+        );
+        if depth_exceeded
+            && !issues
+                .iter()
+                .any(|i| i.feature == Some("limit.max_nesting_depth"))
+        {
+            issues.push(ValidationIssue {
+                code: "limit_exceeded",
+                path: String::new(),
+                message: format!(
+                    "nesting depth exceeds max_nesting_depth ({})",
+                    limits.max_nesting_depth
+                ),
+                expected: Some(format!("<= {}", limits.max_nesting_depth)),
+                suggestion: None,
+                line: None,
+                feature: Some("limit.max_nesting_depth"),
+            });
+        }
+        if points > limits.max_data_points && issues.len() < limit {
             issues.push(ValidationIssue {
                 code: "limit_exceeded",
                 path: String::new(),
@@ -3508,20 +4657,57 @@ fn check_limits(
                 expected: Some(format!("<= {}", limits.max_data_points)),
                 suggestion: None,
                 line: None,
+                feature: Some("limit.max_data_points"),
             });
+        }
+    }
+
+    if validate_structural
+        && issues.len() < limit
+        && let Some(obj) = value.as_object()
+    {
+        let (nodes, edges, work) = super::limits::current_usage();
+        let mut usage = StructuralUsage { nodes, edges, work };
+        if chart_type == "multi" {
+            if let Some(children) = obj.get("child_charts").and_then(|v| v.as_array()) {
+                for (i, child) in children.iter().enumerate() {
+                    if issues.len() >= limit {
+                        break;
+                    }
+                    if let Some(child_obj) = child.as_object() {
+                        let child_type = match child_obj.get("type").and_then(|v| v.as_str()) {
+                            None | Some("") => "bar",
+                            Some(s) => s,
+                        };
+                        check_child_structural_limits(
+                            child_type,
+                            child_obj,
+                            Some(i),
+                            limits,
+                            &mut usage,
+                            issues,
+                            limit,
+                        );
+                    }
+                }
+            }
+        } else {
+            check_child_structural_limits(chart_type, obj, None, limits, &mut usage, issues, limit);
         }
     }
 }
 
 /// Like [`validate_chart_json`], plus [`RenderLimits`] enforcement
-/// (`max_canvas_side`, `max_data_points`, `max_mermaid_source`,
-/// `max_dot_source`), reporting violations with `code: "limit_exceeded"`.
+/// (`max_canvas_side`, `max_data_points`, `max_nodes`, `max_edges`,
+/// `max_nesting_depth`, constructive `max_layout_work`, and `max_*_source`),
+/// reporting violations with `code: "limit_exceeded"`.
 pub fn validate_chart_json_with_limits(
     chart_type: &str,
     options: &serde_json::Value,
     limits: &RenderLimits,
 ) -> Result<Vec<ValidationIssue>> {
-    let mut issues = validate_chart_json(chart_type, options)?;
+    let _guard = super::limits::LimitsGuard::enter(limits);
+    let mut issues = validate_chart_json_inner(chart_type, options, Some(limits))?;
     if issues.len() < MAX_VALIDATION_ISSUES {
         check_limits(
             chart_type,
@@ -3529,14 +4715,15 @@ pub fn validate_chart_json_with_limits(
             limits,
             &mut issues,
             MAX_VALIDATION_ISSUES,
+            true,
         );
         issues.truncate(MAX_VALIDATION_ISSUES);
     }
     Ok(issues)
 }
 
-/// Like [`render_chart_from_json`], enforcing [`RenderLimits`] before
-/// rendering.
+/// Like [`render_chart_from_json`], enforcing [`RenderLimits`] before,
+/// during, and after rendering (including `max_svg_bytes`).
 pub fn render_chart_from_json_with_limits(
     chart_type: &str,
     json: &str,
@@ -3552,15 +4739,24 @@ pub fn render_chart_from_json_with_limits(
     }
     let value: serde_json::Value = serde_json::from_str(json)?;
     let mut limit_issues = Vec::new();
-    check_limits(chart_type, &value, limits, &mut limit_issues, 1);
+    check_limits(chart_type, &value, limits, &mut limit_issues, 1, false);
     if let Some(issue) = limit_issues.into_iter().next() {
+        if issue.feature == Some("limit.max_nesting_depth") {
+            return Err(Error::LimitExceeded {
+                limit: "max_nesting_depth",
+                message: issue.message,
+            });
+        }
         return Err(params(issue.message));
     }
-    render_chart_from_json(chart_type, json)
+    let _guard = super::limits::LimitsGuard::enter(limits);
+    let svg = render_chart_from_json(chart_type, json)?;
+    super::limits::check_svg_bytes(&svg)?;
+    Ok(svg)
 }
 
-/// Like [`render_chart_from_value`], enforcing [`RenderLimits`] before
-/// rendering.
+/// Like [`render_chart_from_value`], enforcing [`RenderLimits`] before,
+/// during, and after rendering (including `max_svg_bytes`).
 pub fn render_chart_from_value_with_limits(
     chart_type: &str,
     options: &serde_json::Value,
@@ -3568,8 +4764,14 @@ pub fn render_chart_from_value_with_limits(
 ) -> Result<String> {
     chart_schema_meta(chart_type)?;
     let mut limit_issues = Vec::new();
-    check_limits(chart_type, options, limits, &mut limit_issues, 1);
+    check_limits(chart_type, options, limits, &mut limit_issues, 1, false);
     if let Some(issue) = limit_issues.into_iter().next() {
+        if issue.feature == Some("limit.max_nesting_depth") {
+            return Err(Error::LimitExceeded {
+                limit: "max_nesting_depth",
+                message: issue.message,
+            });
+        }
         return Err(params(issue.message));
     }
     let json = serde_json::to_string(options)?;
@@ -3580,7 +4782,985 @@ pub fn render_chart_from_value_with_limits(
             limits.max_json_bytes
         )));
     }
-    render_chart_from_json(chart_type, &json)
+    let _guard = super::limits::LimitsGuard::enter(limits);
+    let svg = render_chart_from_json(chart_type, &json)?;
+    super::limits::check_svg_bytes(&svg)?;
+    Ok(svg)
+}
+
+/// One deterministic, non-ambiguous fix applied by [`repair_chart_json`] or
+/// [`repair_diagram`](crate::repair_diagram).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct AppliedFix {
+    /// Stable lowercase `snake_case` fix category:
+    /// - JSON (`"rename_field"`, `"number_from_string"`, `"bool_from_string"`,
+    ///   `"normalize_enum_case"`, `"prepend_color_hash"`)
+    /// - Diagram source (`"strip_bom"`, `"normalize_crlf"`,
+    ///   `"strip_markdown_fence"`)
+    pub code: &'static str,
+    /// Dotted/indexed JSON field path where the fix occurred (for JSON repairs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// 1-based line number where the fix occurred (for diagram source repairs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// Original key or value representation before repair.
+    pub from: String,
+    /// Repaired key or value representation after repair.
+    pub to: String,
+    /// Concise human-readable description of the applied fix.
+    pub message: String,
+}
+
+impl AppliedFix {
+    pub(crate) fn json(
+        fix_code: &'static str,
+        path: String,
+        from: String,
+        to: String,
+        message: String,
+    ) -> Self {
+        Self {
+            code: fix_code,
+            path: Some(path),
+            line: None,
+            from,
+            to,
+            message,
+        }
+    }
+
+    pub(crate) fn diagram(
+        fix_code: &'static str,
+        line: Option<usize>,
+        from: String,
+        to: String,
+        message: String,
+    ) -> Self {
+        Self {
+            code: fix_code,
+            path: None,
+            line,
+            from,
+            to,
+            message,
+        }
+    }
+}
+
+/// Configuration controlling [`repair_chart_json_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepairOptions {
+    /// Maximum number of fixes to apply in a single call (default: `50`).
+    pub max_fixes: usize,
+    /// Whether to apply diagram source repairs (`strip_bom`, `normalize_crlf`,
+    /// `strip_markdown_fence`) to `"source"` fields on diagram charts and
+    /// `"multi"` diagram children (default: `true`).
+    pub repair_diagram_source: bool,
+}
+
+impl Default for RepairOptions {
+    fn default() -> Self {
+        Self {
+            max_fixes: MAX_VALIDATION_ISSUES,
+            repair_diagram_source: true,
+        }
+    }
+}
+
+/// Outcome returned by [`repair_chart_json`], [`repair_chart_json_with_limits`],
+/// and [`repair_chart_json_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct RepairOutcome {
+    /// Repaired JSON options document (identical to input when no fixes applied).
+    pub value: serde_json::Value,
+    /// Deterministic fixes applied in traversal order.
+    pub applied_fixes: Vec<AppliedFix>,
+    /// Remaining validation issues after applying fixes (empty iff `value` is valid).
+    pub remaining: Vec<ValidationIssue>,
+}
+
+const MAX_REPAIR_DEPTH: usize = 64;
+
+fn diagram_language_for_chart_type(chart_type: &str) -> Option<DiagramLanguage> {
+    match chart_type {
+        "mermaid" => Some(DiagramLanguage::Mermaid),
+        "dot" => Some(DiagramLanguage::Dot),
+        "dbml" => Some(DiagramLanguage::Dbml),
+        "wavedrom" => Some(DiagramLanguage::WaveDrom),
+        "svgbob" => Some(DiagramLanguage::Svgbob),
+        "plantuml" => Some(DiagramLanguage::PlantUml),
+        "c4" => Some(DiagramLanguage::C4),
+        "d2" => Some(DiagramLanguage::D2),
+        _ => None,
+    }
+}
+
+fn unique_typo_target<'a>(tables: &[&'a [Field]], key: &str) -> Option<&'a str> {
+    let mut seen: Vec<&'a str> = Vec::new();
+    let mut match_candidate: Option<&'a str> = None;
+    for table in tables {
+        for field in *table {
+            if seen.contains(&field.name) {
+                continue;
+            }
+            seen.push(field.name);
+            let dist = edit_distance(field.name, key);
+            if (1..=2).contains(&dist) {
+                if match_candidate.is_some() {
+                    return None;
+                }
+                match_candidate = Some(field.name);
+            }
+        }
+    }
+    match_candidate
+}
+
+fn parse_strict_uint(s: &str) -> Option<u64> {
+    let t = s.trim();
+    let digits = t.strip_prefix('+').unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+fn parse_strict_number(s: &str) -> Option<serde_json::Number> {
+    let t = s.trim();
+    if t.is_empty() || t.contains(',') || t.contains('_') || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if !t.contains(['.', 'e', 'E'])
+        && t != "-0"
+        && let Ok(i) = t.parse::<i64>()
+    {
+        return Some(serde_json::Number::from(i));
+    }
+    let n: f64 = t.parse().ok()?;
+    if !n.is_finite() {
+        return None;
+    }
+    serde_json::Number::from_f64(n)
+}
+
+fn repair_bare_hex_color(s: &str) -> Option<String> {
+    if Color::parse(s).is_some() {
+        return None;
+    }
+    let t = s.trim();
+    if matches!(t.len(), 3 | 4 | 6 | 8) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let candidate = format!("#{t}");
+        return Color::parse(&candidate).map(|_| candidate);
+    }
+    None
+}
+
+fn canonical_enum_match(values: &[&'static str], raw: &str) -> Option<&'static str> {
+    if values.contains(&raw) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    values
+        .iter()
+        .copied()
+        .find(|cand| cand.eq_ignore_ascii_case(trimmed))
+}
+
+fn repair_theme_name(s: &str) -> Option<&'static str> {
+    if s.is_empty()
+        || list_themes().contains(&s)
+        || super::theme::list_theme_name().iter().any(|t| t == s)
+    {
+        return None;
+    }
+    let trimmed = s.trim();
+    let mut found: Option<&'static str> = None;
+    for &built_in in list_themes() {
+        if built_in.eq_ignore_ascii_case(trimmed) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(built_in);
+        }
+    }
+    found
+}
+
+fn push_json_fix(
+    fixes: &mut Vec<AppliedFix>,
+    max_fixes: usize,
+    fix_code: &'static str,
+    path: &[PathPart<'_>],
+    old_val: &serde_json::Value,
+    new_val: &serde_json::Value,
+    message: String,
+) -> bool {
+    if fixes.len() >= max_fixes {
+        return false;
+    }
+    let from = serde_json::to_string(old_val).unwrap_or_default();
+    let to = serde_json::to_string(new_val).unwrap_or_default();
+    fixes.push(AppliedFix::json(
+        fix_code,
+        format_path(path),
+        from,
+        to,
+        message,
+    ));
+    true
+}
+
+fn repair_object_value<'a>(
+    chart_type: Option<&str>,
+    value: &mut serde_json::Value,
+    tables: &[&'a [Field]],
+    path: &mut Vec<PathPart<'a>>,
+    fixes: &mut Vec<AppliedFix>,
+    opts: &RepairOptions,
+    depth: usize,
+) {
+    if fixes.len() >= opts.max_fixes || depth > MAX_REPAIR_DEPTH {
+        return;
+    }
+    let Some(old_map) = value.as_object() else {
+        return;
+    };
+
+    let mut target_counts: std::collections::HashMap<&'a str, usize> =
+        std::collections::HashMap::new();
+    let mut proposals: Vec<Option<&'a str>> = Vec::with_capacity(old_map.len());
+    for key in old_map.keys() {
+        if lookup(tables, key).is_some() {
+            proposals.push(None);
+            continue;
+        }
+        let target = unique_typo_target(tables, key).filter(|t| !old_map.contains_key(*t));
+        if let Some(t) = target {
+            *target_counts.entry(t).or_insert(0) += 1;
+        }
+        proposals.push(target);
+    }
+
+    let base_path = format_path(path);
+    let mut owned_entries: Vec<(String, serde_json::Value)> = Vec::with_capacity(old_map.len());
+    for ((orig_key, orig_val), proposal) in old_map.iter().zip(proposals) {
+        let mut key_out = orig_key.clone();
+        let mut val_out = orig_val.clone();
+        if let Some(target) = proposal
+            && target_counts.get(target).copied() == Some(1)
+            && fixes.len() < opts.max_fixes
+        {
+            let full_from = join(&base_path, orig_key);
+            fixes.push(AppliedFix::json(
+                "rename_field",
+                full_from.clone(),
+                orig_key.clone(),
+                target.to_string(),
+                format!("renamed unknown field `{full_from}` to `{target}`"),
+            ));
+            key_out = target.to_string();
+        }
+        if !val_out.is_null()
+            && fixes.len() < opts.max_fixes
+            && let Some(field) = lookup(tables, &key_out)
+        {
+            path.push(PathPart::Key(field.name));
+            if let Kind::SelfArray = field.kind {
+                repair_array_of_value(None, &mut val_out, tables, path, fixes, opts, depth + 1);
+            } else {
+                repair_value(&mut val_out, field.kind, path, fixes, opts, depth + 1);
+            }
+            path.pop();
+        }
+        owned_entries.push((key_out, val_out));
+    }
+
+    if opts.repair_diagram_source
+        && fixes.len() < opts.max_fixes
+        && let Some(ct) = chart_type
+        && let Some(lang) = diagram_language_for_chart_type(ct)
+    {
+        for (k, v) in &mut owned_entries {
+            if k == "source"
+                && let serde_json::Value::String(src) = v
+                && fixes.len() < opts.max_fixes
+            {
+                let src_path = join(&base_path, "source");
+                let repaired_src =
+                    repair_diagram_text(lang, src, opts.max_fixes, fixes, Some(&src_path));
+                if repaired_src != *src {
+                    *v = serde_json::Value::String(repaired_src);
+                }
+            }
+        }
+    }
+
+    let mut new_map = serde_json::Map::with_capacity(owned_entries.len());
+    for (k, v) in owned_entries {
+        new_map.insert(k, v);
+    }
+    *value = serde_json::Value::Object(new_map);
+}
+
+fn repair_array_of_value<'a>(
+    chart_type: Option<&str>,
+    value: &mut serde_json::Value,
+    tables: &[&'a [Field]],
+    path: &mut Vec<PathPart<'a>>,
+    fixes: &mut Vec<AppliedFix>,
+    opts: &RepairOptions,
+    depth: usize,
+) {
+    if fixes.len() >= opts.max_fixes || depth > MAX_REPAIR_DEPTH {
+        return;
+    }
+    let Some(items) = value.as_array_mut() else {
+        return;
+    };
+    for (i, item) in items.iter_mut().enumerate() {
+        if fixes.len() >= opts.max_fixes {
+            break;
+        }
+        path.push(PathPart::Index(i));
+        repair_object_value(chart_type, item, tables, path, fixes, opts, depth + 1);
+        path.pop();
+    }
+}
+
+fn repair_value<'a>(
+    value: &mut serde_json::Value,
+    kind: Kind,
+    path: &mut Vec<PathPart<'a>>,
+    fixes: &mut Vec<AppliedFix>,
+    opts: &RepairOptions,
+    depth: usize,
+) {
+    if fixes.len() >= opts.max_fixes || depth > MAX_REPAIR_DEPTH || value.is_null() {
+        return;
+    }
+    match kind {
+        Kind::Number => {
+            if let Some(s) = value.as_str()
+                && let Some(num) = parse_strict_number(s)
+            {
+                let new_val = serde_json::Value::Number(num);
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!("converted numeric string `{}` to number", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Size => {
+            if let Some(s) = value.as_str()
+                && let Some(num) = parse_strict_number(s)
+                && num.as_f64().is_some_and(|x| x.is_finite() && x > 0.0)
+            {
+                let new_val = serde_json::Value::Number(num);
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!(
+                        "converted positive numeric string `{}` to number",
+                        format_path(path)
+                    ),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::NonNegative => {
+            if let Some(s) = value.as_str()
+                && let Some(num) = parse_strict_number(s)
+                && num.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
+            {
+                let new_val = serde_json::Value::Number(num);
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!(
+                        "converted non-negative numeric string `{}` to number",
+                        format_path(path)
+                    ),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Uint => {
+            if let Some(s) = value.as_str()
+                && let Some(n) = parse_strict_uint(s)
+            {
+                let new_val = serde_json::Value::Number(serde_json::Number::from(n));
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!(
+                        "converted integer string `{}` to integer",
+                        format_path(path)
+                    ),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Count => {
+            if let Some(s) = value.as_str()
+                && let Some(n) = parse_strict_uint(s).filter(|&n| n <= MAX_COUNT)
+            {
+                let new_val = serde_json::Value::Number(serde_json::Number::from(n));
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!(
+                        "converted integer string `{}` to integer",
+                        format_path(path)
+                    ),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Index => {
+            if let Some(s) = value.as_str()
+                && let Some(n) = parse_strict_uint(s).filter(|&n| n <= MAX_INDEX)
+            {
+                let new_val = serde_json::Value::Number(serde_json::Number::from(n));
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!("converted index string `{}` to integer", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::IntRange(min, max) => {
+            if let Some(s) = value.as_str()
+                && let Some(n) = parse_strict_uint(s).filter(|n| (min..=max).contains(n))
+            {
+                let new_val = serde_json::Value::Number(serde_json::Number::from(n));
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!(
+                        "converted integer string `{}` to integer",
+                        format_path(path)
+                    ),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::NumberRange(min, max) => {
+            if let Some(s) = value.as_str()
+                && let Some(num) = parse_strict_number(s)
+                && num
+                    .as_f64()
+                    .is_some_and(|x| x.is_finite() && (min..=max).contains(&x))
+            {
+                let new_val = serde_json::Value::Number(num);
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "number_from_string",
+                    path,
+                    value,
+                    &new_val,
+                    format!("converted numeric string `{}` to number", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Bool => {
+            if let Some(s) = value.as_str() {
+                let t = s.trim();
+                let parsed = if t.eq_ignore_ascii_case("true") {
+                    Some(true)
+                } else if t.eq_ignore_ascii_case("false") {
+                    Some(false)
+                } else {
+                    None
+                };
+                if let Some(b) = parsed {
+                    let new_val = serde_json::Value::Bool(b);
+                    if push_json_fix(
+                        fixes,
+                        opts.max_fixes,
+                        "bool_from_string",
+                        path,
+                        value,
+                        &new_val,
+                        format!(
+                            "converted boolean string `{}` to boolean",
+                            format_path(path)
+                        ),
+                    ) {
+                        *value = new_val;
+                    }
+                }
+            }
+        }
+        Kind::ThemeName => {
+            if let Some(s) = value.as_str()
+                && let Some(canon) = repair_theme_name(s)
+            {
+                let new_val = serde_json::Value::String(canon.to_string());
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "normalize_enum_case",
+                    path,
+                    value,
+                    &new_val,
+                    format!("normalized theme name `{}` to `{canon}`", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Theme => match value {
+            serde_json::Value::String(s) => {
+                if let Some(canon) = repair_theme_name(s) {
+                    let new_val = serde_json::Value::String(canon.to_string());
+                    if push_json_fix(
+                        fixes,
+                        opts.max_fixes,
+                        "normalize_enum_case",
+                        path,
+                        value,
+                        &new_val,
+                        format!("normalized theme name `{}` to `{canon}`", format_path(path)),
+                    ) {
+                        *value = new_val;
+                    }
+                }
+            }
+            serde_json::Value::Object(_) => {
+                repair_object_value(
+                    None,
+                    value,
+                    &[THEME_OBJECT_FIELDS],
+                    path,
+                    fixes,
+                    opts,
+                    depth + 1,
+                );
+            }
+            _ => {}
+        },
+        Kind::DarkTheme => match value {
+            serde_json::Value::String(s) => {
+                if let Some(canon) = repair_theme_name(s) {
+                    let new_val = serde_json::Value::String(canon.to_string());
+                    if push_json_fix(
+                        fixes,
+                        opts.max_fixes,
+                        "normalize_enum_case",
+                        path,
+                        value,
+                        &new_val,
+                        format!("normalized theme name `{}` to `{canon}`", format_path(path)),
+                    ) {
+                        *value = new_val;
+                    }
+                }
+            }
+            serde_json::Value::Object(_) => {
+                repair_object_value(
+                    None,
+                    value,
+                    &[DARK_THEME_OBJECT_FIELDS],
+                    path,
+                    fixes,
+                    opts,
+                    depth + 1,
+                );
+            }
+            _ => {}
+        },
+        Kind::Color => {
+            if let Some(s) = value.as_str()
+                && let Some(fixed) = repair_bare_hex_color(s)
+            {
+                let new_val = serde_json::Value::String(fixed);
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "prepend_color_hash",
+                    path,
+                    value,
+                    &new_val,
+                    format!("prepended `#` to hex color `{}`", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::ColorArray => {
+            if let Some(items) = value.as_array_mut() {
+                for (i, item) in items.iter_mut().enumerate() {
+                    if fixes.len() >= opts.max_fixes {
+                        break;
+                    }
+                    path.push(PathPart::Index(i));
+                    repair_value(item, Kind::Color, path, fixes, opts, depth + 1);
+                    path.pop();
+                }
+            }
+        }
+        Kind::NumberArray => {
+            if let Some(items) = value.as_array_mut() {
+                for (i, item) in items.iter_mut().enumerate() {
+                    if fixes.len() >= opts.max_fixes {
+                        break;
+                    }
+                    path.push(PathPart::Index(i));
+                    repair_value(item, Kind::Number, path, fixes, opts, depth + 1);
+                    path.pop();
+                }
+            }
+        }
+        Kind::Enum(values) => {
+            if let Some(s) = value.as_str()
+                && let Some(canon) = canonical_enum_match(values, s)
+            {
+                let new_val = serde_json::Value::String(canon.to_string());
+                if push_json_fix(
+                    fixes,
+                    opts.max_fixes,
+                    "normalize_enum_case",
+                    path,
+                    value,
+                    &new_val,
+                    format!("normalized enum `{}` to `{canon}`", format_path(path)),
+                ) {
+                    *value = new_val;
+                }
+            }
+        }
+        Kind::Margin => {
+            if value.is_string() {
+                repair_value(value, Kind::Number, path, fixes, opts, depth + 1);
+            } else if value.is_object() {
+                repair_object_value(None, value, &[MARGIN_FIELDS], path, fixes, opts, depth + 1);
+            }
+        }
+        Kind::Scale => {
+            const SCALES: &[&str] = &["linear", "log", "log10", "log2"];
+            const SCALE_OBJ: &[Field] = &[
+                f("type", Kind::Enum(&["log", "linear"])),
+                f("base", Kind::Size),
+            ];
+            if value.is_string() {
+                repair_value(value, Kind::Enum(SCALES), path, fixes, opts, depth + 1);
+            } else if value.is_object() {
+                repair_object_value(None, value, &[SCALE_OBJ], path, fixes, opts, depth + 1);
+            }
+        }
+        Kind::XValue => {
+            if super::params::get_x_value(value).is_none() {
+                repair_value(value, Kind::Number, path, fixes, opts, depth + 1);
+            }
+        }
+        Kind::XValues => {
+            if let Some(items) = value.as_array_mut() {
+                for (i, item) in items.iter_mut().enumerate() {
+                    if fixes.len() >= opts.max_fixes {
+                        break;
+                    }
+                    path.push(PathPart::Index(i));
+                    repair_value(item, Kind::XValue, path, fixes, opts, depth + 1);
+                    path.pop();
+                }
+            }
+        }
+        Kind::MarkValue => {
+            if let Some(s) = value.as_str() {
+                if let Some(canon) = canonical_enum_match(&["average", "min", "max"], s) {
+                    let new_val = serde_json::Value::String(canon.to_string());
+                    if push_json_fix(
+                        fixes,
+                        opts.max_fixes,
+                        "normalize_enum_case",
+                        path,
+                        value,
+                        &new_val,
+                        format!("normalized mark value `{}` to `{canon}`", format_path(path)),
+                    ) {
+                        *value = new_val;
+                    }
+                } else if !["average", "min", "max"]
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(s))
+                {
+                    repair_value(value, Kind::Number, path, fixes, opts, depth + 1);
+                }
+            }
+        }
+        Kind::Items(item_kind) => {
+            if let Some(items) = value.as_array_mut() {
+                for (i, item) in items.iter_mut().enumerate() {
+                    if fixes.len() >= opts.max_fixes {
+                        break;
+                    }
+                    path.push(PathPart::Index(i));
+                    repair_value(item, *item_kind, path, fixes, opts, depth + 1);
+                    path.pop();
+                }
+            }
+        }
+        Kind::Tuple(kinds) => {
+            if let Some(items) = value.as_array_mut()
+                && items.len() == kinds.len()
+            {
+                for (i, (item, item_kind)) in items.iter_mut().zip(kinds.iter()).enumerate() {
+                    if fixes.len() >= opts.max_fixes {
+                        break;
+                    }
+                    path.push(PathPart::Index(i));
+                    repair_value(item, *item_kind, path, fixes, opts, depth + 1);
+                    path.pop();
+                }
+            }
+        }
+        Kind::AnyOf(variants) => {
+            if value.is_string() && variants.iter().any(|k| matches!(k, Kind::String)) {
+                return;
+            }
+            if value.is_string()
+                && let Some(&enum_kind @ Kind::Enum(_)) =
+                    variants.iter().find(|k| matches!(k, Kind::Enum(_)))
+            {
+                let before_len = fixes.len();
+                repair_value(value, enum_kind, path, fixes, opts, depth + 1);
+                if fixes.len() > before_len {
+                    return;
+                }
+            }
+            let already_valid = variants.iter().any(|&k| {
+                let mut probe_path = Vec::new();
+                let mut probe = IssueSink::Probe { failed: false };
+                collect_value(value, k, &mut probe_path, &mut probe, 0, depth);
+                !probe.is_full()
+            });
+            if already_valid {
+                return;
+            }
+            let branch = if value.is_object() {
+                variants.iter().find(|k| matches!(k, Kind::Object(_)))
+            } else if value.is_array() {
+                variants.iter().find(|k| {
+                    matches!(
+                        k,
+                        Kind::Tuple(_)
+                            | Kind::Items(_)
+                            | Kind::NumberArray
+                            | Kind::StringArray
+                            | Kind::ColorArray
+                            | Kind::XValues
+                    )
+                })
+            } else if value.is_string() {
+                variants.iter().find(|k| {
+                    matches!(
+                        k,
+                        Kind::Bool
+                            | Kind::Number
+                            | Kind::Size
+                            | Kind::NonNegative
+                            | Kind::Uint
+                            | Kind::Count
+                            | Kind::Index
+                            | Kind::IntRange(_, _)
+                            | Kind::NumberRange(_, _)
+                            | Kind::Color
+                    )
+                })
+            } else {
+                None
+            };
+            if let Some(&target_kind) = branch {
+                repair_value(value, target_kind, path, fixes, opts, depth + 1);
+            }
+        }
+        Kind::Object(fields) => {
+            repair_object_value(None, value, &[fields], path, fixes, opts, depth + 1);
+        }
+        Kind::ArrayOf(fields) => {
+            repair_array_of_value(None, value, &[fields], path, fixes, opts, depth + 1);
+        }
+        Kind::Null
+        | Kind::String
+        | Kind::Date
+        | Kind::GeoJson
+        | Kind::Array
+        | Kind::StringArray
+        | Kind::SelfArray
+        | Kind::ScalarMap => {}
+    }
+}
+
+/// Applies deterministic, non-ambiguous repairs to JSON chart `options` without
+/// touching the global theme/map registries and returns the repaired document,
+/// applied fixes, and remaining validation issues.
+///
+/// Default render entrypoints such as [`render_chart_from_value`] never invoke
+/// this repair pass automatically.
+pub fn repair_chart_json(chart_type: &str, options: &serde_json::Value) -> Result<RepairOutcome> {
+    repair_chart_json_with_options(chart_type, options, &RepairOptions::default(), None)
+}
+
+/// Like [`repair_chart_json`], validating the repaired document against `limits`.
+pub fn repair_chart_json_with_limits(
+    chart_type: &str,
+    options: &serde_json::Value,
+    limits: &RenderLimits,
+) -> Result<RepairOutcome> {
+    repair_chart_json_with_options(chart_type, options, &RepairOptions::default(), Some(limits))
+}
+
+/// Applies deterministic, non-ambiguous repairs to JSON chart `options` using
+/// explicit [`RepairOptions`] and optional [`RenderLimits`].
+pub fn repair_chart_json_with_options(
+    chart_type: &str,
+    options: &serde_json::Value,
+    repair_options: &RepairOptions,
+    limits: Option<&RenderLimits>,
+) -> Result<RepairOutcome> {
+    let meta = chart_schema_meta(chart_type)?;
+    let _guard = limits.map(super::limits::LimitsGuard::enter);
+    let mut repaired = options.clone();
+    let mut fixes = Vec::new();
+
+    with_extra_tables(meta.tables(), &[ENVELOPE_FIELDS], |tables| {
+        let mut path = Vec::new();
+        repair_object_value(
+            Some(chart_type),
+            &mut repaired,
+            tables,
+            &mut path,
+            &mut fixes,
+            repair_options,
+            0,
+        );
+    });
+
+    if chart_type == "multi"
+        && fixes.len() < repair_options.max_fixes
+        && let Some(children) = repaired
+            .get_mut("child_charts")
+            .and_then(|v| v.as_array_mut())
+    {
+        for (i, child) in children.iter_mut().enumerate() {
+            if fixes.len() >= repair_options.max_fixes {
+                break;
+            }
+            if !child.is_object() {
+                continue;
+            }
+
+            let mut resolved_type = "bar".to_string();
+            if let Some(obj) = child.as_object_mut()
+                && let Some(type_val) = obj.get_mut("type")
+                && let Some(raw_type) = type_val.as_str().map(str::to_string)
+                && !raw_type.is_empty()
+            {
+                if CHILD_CHART_TYPES.contains(&raw_type.as_str()) {
+                    resolved_type = raw_type;
+                } else if let Some(canon) = canonical_enum_match(CHILD_CHART_TYPES, &raw_type) {
+                    if fixes.len() < repair_options.max_fixes {
+                        let type_path = [
+                            PathPart::Key("child_charts"),
+                            PathPart::Index(i),
+                            PathPart::Key("type"),
+                        ];
+                        let new_val = serde_json::Value::String(canon.to_string());
+                        if push_json_fix(
+                            &mut fixes,
+                            repair_options.max_fixes,
+                            "normalize_enum_case",
+                            &type_path,
+                            type_val,
+                            &new_val,
+                            format!("normalized enum `{}` to `{canon}`", format_path(&type_path)),
+                        ) {
+                            *type_val = new_val;
+                        }
+                    }
+                    resolved_type = canon.to_string();
+                } else {
+                    continue;
+                }
+            }
+
+            if let Ok(child_meta) = chart_schema_meta(&resolved_type) {
+                with_extra_tables(
+                    child_meta.tables(),
+                    &[CHILD_CHART_FIELDS, ENVELOPE_FIELDS],
+                    |child_tables| {
+                        let mut child_path =
+                            vec![PathPart::Key("child_charts"), PathPart::Index(i)];
+                        repair_object_value(
+                            Some(&resolved_type),
+                            child,
+                            child_tables,
+                            &mut child_path,
+                            &mut fixes,
+                            repair_options,
+                            1,
+                        );
+                    },
+                );
+            }
+        }
+    }
+
+    let remaining = match limits {
+        Some(lim) => validate_chart_json_with_limits(chart_type, &repaired, lim)?,
+        None => validate_chart_json(chart_type, &repaired)?,
+    };
+
+    Ok(RepairOutcome {
+        value: repaired,
+        applied_fixes: fixes,
+        remaining,
+    })
 }
 
 /// Catalog entry describing a chart type for discovery tools such as MCP
@@ -3594,6 +5774,20 @@ pub struct ChartInfo {
     pub title: &'static str,
     /// Concise description of the chart type.
     pub description: String,
+    /// High-level group (`"core"` or `"diagram"`).
+    pub category: &'static str,
+    /// Workloads and data shapes this chart fits best.
+    pub best_for: String,
+    /// Situations where another chart or diagram type should be chosen instead.
+    pub avoid_when: String,
+    /// Enabled sibling chart types to consider instead (`list_chart_types` names).
+    pub alternatives: Vec<&'static str>,
+    /// Primary JSON keys carrying this chart's input data.
+    pub primary_keys: Vec<&'static str>,
+    /// Important JSON configuration keys (with dot notation for nested object/array fields).
+    pub key_options: Vec<&'static str>,
+    /// Concise usage hint or caveat.
+    pub note: String,
     /// Minimal renderable JSON example from `docs/json.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub example: Option<serde_json::Value>,
@@ -3603,7 +5797,8 @@ pub struct ChartInfo {
 /// alphabetical order as [`list_chart_types`].
 pub fn chart_catalog() -> Vec<ChartInfo> {
     let reference = super::schema_doc::reference();
-    list_chart_types()
+    let enabled = list_chart_types();
+    enabled
         .iter()
         .map(|&name| {
             let meta = chart_schema_meta(name).expect("listed chart type has metadata");
@@ -3612,12 +5807,72 @@ pub fn chart_catalog() -> Vec<ChartInfo> {
                 .map(super::schema_doc::plain)
                 .unwrap_or_else(|| meta.description.to_string());
             let example = chart_example(name).ok().flatten();
+            let guide = reference.guide(name);
             ChartInfo {
                 name,
                 title: meta.title,
                 description,
+                category: guide.map_or("core", |g| g.category),
+                best_for: guide
+                    .map(|g| super::schema_doc::plain(g.best_for))
+                    .unwrap_or_default(),
+                avoid_when: guide
+                    .map(|g| super::schema_doc::plain(g.avoid_when))
+                    .unwrap_or_default(),
+                alternatives: guide
+                    .map(|g| {
+                        g.alternatives
+                            .iter()
+                            .copied()
+                            .filter(|alt| enabled.contains(alt))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                primary_keys: guide.map_or_else(Vec::new, |g| g.primary_keys.clone()),
+                key_options: guide.map_or_else(Vec::new, |g| g.key_options.clone()),
+                note: guide
+                    .map(|g| super::schema_doc::plain(g.note))
+                    .unwrap_or_default(),
                 example,
             }
+        })
+        .collect()
+}
+
+/// Disambiguation guidance across closely related chart or diagram types.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct DisambiguationRule {
+    /// Short topic heading grouping the candidate chart types.
+    pub topic: &'static str,
+    /// Enabled candidate chart types compared by this rule.
+    pub chart_types: Vec<&'static str>,
+    /// Concise rule explaining when to pick each candidate.
+    pub rule: String,
+}
+
+/// Returns chart selection disambiguation rules parsed from `docs/json.md`,
+/// filtered to chart types enabled in the current build.
+pub fn chart_disambiguation_rules() -> Vec<DisambiguationRule> {
+    let enabled = list_chart_types();
+    super::schema_doc::reference()
+        .disambiguations()
+        .iter()
+        .filter_map(|doc| {
+            let chart_types: Vec<&'static str> = doc
+                .chart_types
+                .iter()
+                .copied()
+                .filter(|ct| enabled.contains(ct))
+                .collect();
+            if chart_types.len() < 2 {
+                return None;
+            }
+            Some(DisambiguationRule {
+                topic: doc.topic,
+                chart_types,
+                rule: super::schema_doc::plain(doc.rule),
+            })
         })
         .collect()
 }
@@ -3797,6 +6052,7 @@ mod tests {
             chart!("timeline", TimelineChart, BASE_FIELDS, TIMELINE_FIELDS),
             chart!("tree", TreeChart, BASE_FIELDS, TREE_FIELDS),
             chart!("treemap", TreemapChart, BASE_FIELDS, TREEMAP_FIELDS),
+            chart!("venn", VennChart, BASE_FIELDS, VENN_FIELDS),
             chart!("waterfall", WaterfallChart, BASE_FIELDS, WATERFALL_FIELDS),
             chart!("word_cloud", WordCloudChart, BASE_FIELDS, WORD_CLOUD_FIELDS),
             #[cfg(feature = "mermaid")]
@@ -3824,6 +6080,7 @@ mod tests {
         let special = match (chart, path) {
             (_, "theme") => json!(["dark"]),
             (_, "sketch") => json!([true, false]),
+            (_, "animation") => json!([true, false]),
             ("calendar", "start_date") => json!(["2024-02-01"]),
             ("calendar", "end_date") => json!(["2024-03-01"]),
             ("calendar", "data") => json!([[["2024-02-05", 3]]]),
@@ -3832,6 +6089,7 @@ mod tests {
             ("table", "text_aligns") => json!([["right", "center"]]),
             ("table", "cell_styles.indexes") => json!([[1, 2]]),
             ("waterfall", "data") => json!([[[5, false], [8, true]]]),
+            ("sunburst", "folded") => json!(["main;work 10"]),
             ("box_plot", "box_series.data") => json!([[[2, 3, 4, 5, 6]]]),
             ("heatmap", "series.data") => json!([[[0, 1], [1, 5]]]),
             ("scatter", "series_symbols") => json!([["triangle", "diamond"]]),
@@ -3852,13 +6110,16 @@ mod tests {
         match kind {
             Kind::Number => vec![json!(7.25), json!(0.75)],
             Kind::Size => vec![json!(123.5), json!(77.5)],
+            Kind::NonNegative => vec![json!(0.0), json!(2.5)],
             Kind::Uint | Kind::Count | Kind::Index => vec![json!(3), json!(7)],
             Kind::IntRange(min, max) => vec![json!(min), json!(max)],
             Kind::NumberRange(min, max) => vec![json!(min), json!(max)],
             Kind::Bool => vec![json!(true), json!(false)],
             Kind::Null => vec![Value::Null],
             Kind::String => vec![json!("zz"), json!("bold")],
-            Kind::Theme => vec![json!("dark")],
+            Kind::Theme | Kind::DarkTheme | Kind::ThemeName => {
+                vec![json!("dark"), json!("grafana")]
+            }
             Kind::Date => vec![json!("2024-01-15"), json!("2024-02-20")],
             Kind::Color => vec![json!("#123456"), json!("#654321")],
             Kind::Enum(values) => values.iter().map(|v| json!(v)).collect(),
@@ -3893,6 +6154,9 @@ mod tests {
     /// The items a nested key is tried in: enough of an item for it to be
     /// kept, and for its other keys to count.
     fn items(path: &str) -> Vec<Value> {
+        if path == "data" {
+            return vec![json!({"sets": ["A"], "value": 10})];
+        }
         match path.rsplit('.').next().unwrap_or_default() {
             "series_list" => vec![json!({"name": "s", "data": [1, 2]})],
             "symbol" | "series_symbol" => {
@@ -4152,6 +6416,20 @@ mod tests {
             );
             check_reference(
                 &reference,
+                "base.theme",
+                THEME_OBJECT_FIELDS,
+                &mut seen,
+                &mut errors,
+            );
+            check_reference(
+                &reference,
+                "base.dark_theme",
+                DARK_THEME_OBJECT_FIELDS,
+                &mut seen,
+                &mut errors,
+            );
+            check_reference(
+                &reference,
                 "envelope",
                 ENVELOPE_FIELDS,
                 &mut seen,
@@ -4364,5 +6642,217 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path, "child_charts[0]");
         assert_eq!(issues[0].message, "child_charts[0] must be a JSON object");
+    }
+
+    #[test]
+    fn every_theme_key_changes_resolved_theme() {
+        let base_theme = super::super::theme::resolve_theme_value(&json!({})).unwrap();
+        for field in THEME_OBJECT_FIELDS {
+            let candidates = match field.kind {
+                Kind::Object(_) if field.name == "series_symbol" => {
+                    vec![json!({"type": "diamond", "size": 5})]
+                }
+                Kind::ArrayOf(_) if field.name == "texts" => {
+                    vec![json!([{"text": "Copyright", "left": 10}])]
+                }
+                other => samples("bar", field.name, other),
+            };
+            let mut changed = false;
+            for sample in candidates {
+                let mut obj = serde_json::Map::new();
+                obj.insert(field.name.to_string(), sample.clone());
+                let val = Value::Object(obj);
+                validate(&val, &[THEME_OBJECT_FIELDS]).unwrap_or_else(|e| {
+                    panic!("theme field `{}` rejected sample {sample}: {e}", field.name)
+                });
+                let resolved = super::super::theme::resolve_theme_value(&val).unwrap();
+                if resolved != base_theme {
+                    changed = true;
+                    break;
+                }
+            }
+            assert!(
+                changed,
+                "theme field `{}` had no effect in resolve_theme_value",
+                field.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_dark_theme_key_changes_resolved_dark_theme() {
+        let base_theme = super::super::theme::resolve_dark_theme_value(&json!({})).unwrap();
+        for field in DARK_THEME_OBJECT_FIELDS {
+            let candidates = samples("bar", field.name, field.kind);
+            let mut changed = false;
+            for sample in candidates {
+                let mut obj = serde_json::Map::new();
+                obj.insert(field.name.to_string(), sample.clone());
+                let val = Value::Object(obj);
+                validate(&val, &[DARK_THEME_OBJECT_FIELDS]).unwrap_or_else(|e| {
+                    panic!(
+                        "dark_theme field `{}` rejected sample {sample}: {e}",
+                        field.name
+                    )
+                });
+                let resolved = super::super::theme::resolve_dark_theme_value(&val).unwrap();
+                if resolved != base_theme {
+                    changed = true;
+                    break;
+                }
+            }
+            assert!(
+                changed,
+                "dark_theme field `{}` had no effect in resolve_dark_theme_value",
+                field.name
+            );
+        }
+    }
+
+    fn key_path_exists(tables: &[&[Field]], path: &str) -> bool {
+        let mut parts = path.split('.');
+        let Some(head) = parts.next() else {
+            return false;
+        };
+        let rest: Vec<&str> = parts.collect();
+        tables.iter().any(|table| {
+            table.iter().any(|field| {
+                if field.name != head {
+                    return false;
+                }
+                if rest.is_empty() {
+                    return true;
+                }
+                let sub = rest.join(".");
+                match field.kind {
+                    Kind::Object(sub_fields) | Kind::ArrayOf(sub_fields) => {
+                        key_path_exists(&[sub_fields], &sub)
+                    }
+                    _ => false,
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn guides_and_disambiguation_cover_all_41_charts_and_valid_keys() {
+        const ALL_CHART_TABLES: &[(&str, &[&[Field]])] = &[
+            ("bar", &[BASE_FIELDS, BAR_FIELDS]),
+            ("box_plot", &[BASE_FIELDS, BOX_PLOT_FIELDS]),
+            ("bullet", &[BASE_FIELDS, BULLET_FIELDS]),
+            ("c4", &[C4_FIELDS]),
+            ("calendar", &[BASE_FIELDS, CALENDAR_FIELDS]),
+            ("candlestick", &[BASE_FIELDS, CANDLESTICK_FIELDS]),
+            ("chord", &[BASE_FIELDS, CHORD_FIELDS]),
+            ("d2", &[D2_FIELDS]),
+            ("dbml", &[DBML_FIELDS]),
+            ("dot", &[DOT_FIELDS]),
+            ("funnel", &[BASE_FIELDS, FUNNEL_FIELDS]),
+            ("gantt", &[BASE_FIELDS, GANTT_FIELDS]),
+            ("gauge", &[BASE_FIELDS, GAUGE_FIELDS]),
+            ("graph", &[BASE_FIELDS, GRAPH_FIELDS]),
+            ("heatmap", &[BASE_FIELDS, HEATMAP_FIELDS]),
+            ("histogram", &[BASE_FIELDS, HISTOGRAM_FIELDS]),
+            ("horizontal_bar", &[BASE_FIELDS, HORIZONTAL_BAR_FIELDS]),
+            ("line", &[BASE_FIELDS, LINE_FIELDS]),
+            ("lines", &[BASE_FIELDS, LINES_FIELDS]),
+            ("map", &[BASE_FIELDS, MAP_FIELDS]),
+            ("mermaid", &[MERMAID_FIELDS]),
+            ("multi", &[MULTI_FIELDS]),
+            ("parallel", &[BASE_FIELDS]),
+            ("pie", &[BASE_FIELDS, PIE_FIELDS]),
+            ("plantuml", &[PLANTUML_FIELDS]),
+            ("polar_bar", &[BASE_FIELDS, POLAR_BAR_FIELDS]),
+            ("radar", &[BASE_FIELDS, RADAR_FIELDS]),
+            ("sankey", &[BASE_FIELDS, SANKEY_FIELDS]),
+            ("scatter", &[BASE_FIELDS, SCATTER_FIELDS]),
+            ("stat", &[BASE_FIELDS, STAT_FIELDS]),
+            ("sunburst", &[BASE_FIELDS, SUNBURST_FIELDS]),
+            ("svgbob", &[SVGBOB_FIELDS]),
+            ("table", &[TABLE_FIELDS]),
+            ("theme_river", &[BASE_FIELDS, THEME_RIVER_FIELDS]),
+            ("timeline", &[BASE_FIELDS, TIMELINE_FIELDS]),
+            ("tree", &[BASE_FIELDS, TREE_FIELDS]),
+            ("treemap", &[BASE_FIELDS, TREEMAP_FIELDS]),
+            ("venn", &[BASE_FIELDS, VENN_FIELDS]),
+            ("waterfall", &[BASE_FIELDS, WATERFALL_FIELDS]),
+            ("wavedrom", &[WAVEDROM_FIELDS]),
+            ("word_cloud", &[BASE_FIELDS, WORD_CLOUD_FIELDS]),
+        ];
+        assert_eq!(ALL_CHART_TABLES.len(), 41);
+
+        let reference = super::super::schema_doc::reference();
+        assert_eq!(
+            reference.guides().len(),
+            ALL_CHART_TABLES.len(),
+            "docs/json.md must define one <!-- guide: chart --> per chart type"
+        );
+
+        let all_names: Vec<&str> = ALL_CHART_TABLES.iter().map(|(name, _)| *name).collect();
+        for &(chart, tables) in ALL_CHART_TABLES {
+            assert!(
+                reference.intro(chart).is_some(),
+                "missing intro in docs/json.md for `{chart}`"
+            );
+            let guide = reference
+                .guide(chart)
+                .unwrap_or_else(|| panic!("missing <!-- guide: {chart} --> in docs/json.md"));
+            assert!(
+                matches!(guide.category, "core" | "diagram"),
+                "`{chart}` guide category `{}` must be core or diagram",
+                guide.category
+            );
+            assert!(
+                !guide.best_for.is_empty(),
+                "`{chart}` guide best_for must not be empty"
+            );
+            assert!(
+                !guide.avoid_when.is_empty(),
+                "`{chart}` guide avoid_when must not be empty"
+            );
+            assert!(
+                !guide.note.is_empty(),
+                "`{chart}` guide note must not be empty"
+            );
+            assert!(
+                !guide.primary_keys.is_empty(),
+                "`{chart}` guide primary_keys must not be empty"
+            );
+            for alt in &guide.alternatives {
+                assert!(
+                    all_names.contains(alt),
+                    "`{chart}` guide references unknown alternative `{alt}`"
+                );
+                assert_ne!(
+                    *alt, chart,
+                    "`{chart}` guide lists itself as an alternative"
+                );
+            }
+            for key in guide.primary_keys.iter().chain(guide.key_options.iter()) {
+                assert!(
+                    key_path_exists(tables, key),
+                    "`{chart}` guide references unknown field path `{key}`"
+                );
+            }
+        }
+
+        let disambiguations = reference.disambiguations();
+        assert_eq!(disambiguations.len(), 7);
+        for doc in disambiguations {
+            assert!(!doc.topic.is_empty());
+            assert!(!doc.rule.is_empty());
+            assert!(
+                doc.chart_types.len() >= 2,
+                "disambiguation `{}` must list at least two chart types",
+                doc.topic
+            );
+            for ct in &doc.chart_types {
+                assert!(
+                    all_names.contains(ct),
+                    "disambiguation `{}` references unknown chart type `{ct}`",
+                    doc.topic
+                );
+            }
+        }
     }
 }

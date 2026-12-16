@@ -19,6 +19,7 @@ use super::super::color::Color;
 use super::super::component::{Line, RawPath, Rect};
 use super::super::error::{Error, Result};
 use super::super::font::{measure_text_advance_family, measure_text_width_family};
+use super::super::limits;
 use super::super::util::{Box as MarginBox, Point};
 use super::draw::{
     EdgeEnd, EdgeMarker, NodeShape, attach_edge_ends, build_routed_path, clip_point_to_rect,
@@ -35,7 +36,7 @@ use super::style::{
 use super::text::{
     FormattedText, draw_multiline_text, draw_multiline_text_styled, format_and_measure,
 };
-use super::{ClickLink, DiagramRenderContext};
+use super::{ClickLink, DiagramRenderContext, compute_subgraph_steps, plain_formatted_text};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ClassMember {
@@ -330,6 +331,8 @@ pub(crate) fn render(
         card_left: Option<&'a str>,
         card_right: Option<&'a str>,
         label_ft: Option<FormattedText>,
+        step: usize,
+        label_tip: Option<String>,
     }
 
     let mut prepared_rels: Vec<PreparedRelation<'_>> = Vec::with_capacity(cd.relations.len());
@@ -454,6 +457,17 @@ pub(crate) fn render(
             );
         }
 
+        let step = layout
+            .ranks
+            .get(r.from)
+            .copied()
+            .unwrap_or(0)
+            .max(layout.ranks.get(r.to).copied().unwrap_or(0));
+        let label_tip = label_ft
+            .as_ref()
+            .map(plain_formatted_text)
+            .filter(|s| !s.is_empty());
+
         prepared_rels.push(PreparedRelation {
             pts,
             start_marker: r.start_marker,
@@ -464,6 +478,8 @@ pub(crate) fn render(
             card_left: r.card_left.as_deref(),
             card_right: r.card_right.as_deref(),
             label_ft,
+            step,
+            label_tip,
         });
     }
 
@@ -484,7 +500,7 @@ pub(crate) fn render(
     }
 
     // Collect cardinality positions (for obstacle avoidance) and initial label mids.
-    let mut deferred_cards: Vec<(Point, (f32, f32), &str)> = Vec::new();
+    let mut deferred_cards: Vec<(Point, (f32, f32), &str, usize)> = Vec::new();
     let mut card_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
     let mut deferred_labels: Vec<(usize, Point, FormattedText)> = Vec::new();
 
@@ -495,7 +511,7 @@ pub(crate) fn render(
             (*pr.pts.last().unwrap(), end_dir, pr.card_right),
         ] {
             if let Some(card) = card_opt {
-                deferred_cards.push((pt, dir, card));
+                deferred_cards.push((pt, dir, card, pr.step));
                 let len = dir.0.hypot(dir.1);
                 if len >= 1e-4 {
                     let (ux, uy) = (dir.0 / len, dir.1 / len);
@@ -608,7 +624,7 @@ pub(crate) fn render(
                 pt.y += shift_y;
             }
         }
-        for (pt, _, _) in &mut deferred_cards {
+        for (pt, _, _, _) in &mut deferred_cards {
             pt.x += shift_x;
             pt.y += shift_y;
         }
@@ -638,11 +654,21 @@ pub(crate) fn render(
     });
 
     // 1. Namespaces.
+    let ns_parents: Vec<Option<usize>> = cd.namespaces.iter().map(|s| s.parent).collect();
+    let ns_steps = compute_subgraph_steps(
+        cd.namespaces.len(),
+        &layout.ranks,
+        cd.nodes.iter().map(|n| n.subgraph),
+        &ns_parents,
+    );
     for (ns_idx, ns) in cd.namespaces.iter().enumerate() {
         let b = layout.subgraphs[ns_idx];
         if !b.visible {
             continue;
         }
+        let title_ft = &ns_labels[ns_idx];
+        let ns_tip = (!title_ft.lines.is_empty()).then(|| plain_formatted_text(title_ft));
+        let ns_group = ctx.open_group(&mut cc, Some(ns_steps[ns_idx]), ns_tip.as_deref());
         let fill = ns
             .inline_style
             .fill
@@ -685,6 +711,7 @@ pub(crate) fn render(
             "start",
             true,
         );
+        ctx.close_group(&mut cc, ns_group);
     }
 
     // 2. Dashed note attachment connectors.
@@ -708,6 +735,8 @@ pub(crate) fn render(
                 measured[target].h,
                 Point::from((np.cx, np.cy)),
             );
+            let note_step = layout.ranks.get(u).copied().unwrap_or(0);
+            let conn_group = ctx.open_group(&mut cc, Some(note_step), None);
             cc.line(Line {
                 color: Some(palette.note_stroke),
                 stroke_width: 1.2,
@@ -716,13 +745,16 @@ pub(crate) fn render(
                 right: p1.x,
                 bottom: p1.y,
                 stroke_dash_array: Some("4,3".to_string()),
+                ..Default::default()
             });
+            ctx.close_group(&mut cc, conn_group);
         }
     }
 
     // 3. UML relationships (pass 1: paths & markers; pass 2: cardinality & edge labels).
     for pr in &prepared_rels {
         let (d, _, start_dir, end_dir) = build_routed_path(&pr.pts, EdgeRouting::Orthogonal);
+        let rel_group = ctx.open_group(&mut cc, Some(pr.step), pr.label_tip.as_deref());
         cc.raw_path(RawPath {
             d,
             fill: None,
@@ -751,8 +783,10 @@ pub(crate) fn render(
             palette.opaque_bg,
             EDGE_STROKE_WIDTH,
         );
+        ctx.close_group(&mut cc, rel_group);
     }
-    for (pt, dir, card) in deferred_cards {
+    for (pt, dir, card, step) in deferred_cards {
+        let card_group = ctx.open_group(&mut cc, Some(step), None);
         draw_cardinality_label(
             &mut cc,
             pt,
@@ -763,8 +797,11 @@ pub(crate) fn render(
             font_family,
             card_font_size,
         );
+        ctx.close_group(&mut cc, card_group);
     }
-    for (mid, ft) in resolved_labels {
+    for ((prep_idx, _, _), (mid, ft)) in deferred_labels.iter().zip(resolved_labels) {
+        let pr = &prepared_rels[*prep_idx];
+        let lbl_group = ctx.open_group(&mut cc, Some(pr.step), pr.label_tip.as_deref());
         draw_edge_label(
             &mut cc,
             mid,
@@ -774,6 +811,7 @@ pub(crate) fn render(
             font_family,
             edge_font_size,
         );
+        ctx.close_group(&mut cc, lbl_group);
     }
 
     // 4. Class boxes and Note cards.
@@ -783,7 +821,10 @@ pub(crate) fn render(
             continue;
         }
         let pos = layout.nodes[u];
+        let step = layout.ranks.get(u).copied().unwrap_or(0);
         if let Some(ref nft) = m.note_ft {
+            let note_tip = plain_formatted_text(nft);
+            let note_group = ctx.open_group(&mut cc, Some(step), Some(&note_tip));
             draw_note_box(
                 &mut cc,
                 pos.cx,
@@ -795,6 +836,7 @@ pub(crate) fn render(
                 font_family,
                 note_font_size,
             );
+            ctx.close_group(&mut cc, note_group);
             continue;
         }
 
@@ -811,7 +853,24 @@ pub(crate) fn render(
 
         let x = pos.cx - m.w * 0.5;
         let y = pos.cy - m.h * 0.5;
-        let linked = ctx.maybe_open_link(&mut cc, cd.links.get(&n.id));
+        let class_name = plain_formatted_text(&m.name_ft);
+        let class_name = if class_name.is_empty() {
+            n.id.clone()
+        } else {
+            class_name
+        };
+        let class_tip = if let Some(ref aft) = m.ann_ft {
+            let ann = plain_formatted_text(aft);
+            if ann.is_empty() {
+                class_name
+            } else {
+                format!("{ann} {class_name}")
+            }
+        } else {
+            class_name
+        };
+        let item =
+            ctx.begin_linked_item(&mut cc, cd.links.get(&n.id), Some(step), Some(&class_tip));
 
         // Card body fill.
         cc.rect(Rect {
@@ -970,12 +1029,10 @@ pub(crate) fn render(
             stroke_dash_array: eff_style.stroke_dasharray,
             ..Default::default()
         });
-        if linked {
-            cc.push_link_close();
-        }
+        ctx.end_linked_item(&mut cc, item);
     }
 
-    let svg = canvas.svg()?;
+    let svg = ctx.finish_svg(&canvas)?;
     Ok((svg, out_w, out_h))
 }
 
@@ -1032,6 +1089,7 @@ fn find_clear_pill_pos(
     has_cards: bool,
     placed: &[(f32, f32, f32, f32)],
     obstacles: &[(f32, f32, f32, f32)],
+    work_exhausted: &mut bool,
 ) -> Point {
     let total = polyline_total_len(pts);
     let (_, (tx0, ty0)) = point_and_tangent_at_arc(pts, total * 0.5);
@@ -1082,6 +1140,10 @@ fn find_clear_pill_pos(
     let mut best_pt = orig_mid;
     let mut best_cost = (usize::MAX, usize::MAX, f32::MAX);
     for (dist, cand) in candidates {
+        if !limits::charge_work((placed.len() + obstacles.len()).max(1) as u64) {
+            *work_exhausted = true;
+            break;
+        }
         let rect = pill_aabb(cand.x, cand.y, ft);
         let pill_hits = placed
             .iter()
@@ -1121,7 +1183,11 @@ fn resolve_class_label_positions(
     let n = labels.len();
     let mut visited = vec![false; n];
     let mut clusters: Vec<Vec<usize>> = Vec::new();
+    let mut work_exhausted = false;
     for start in 0..n {
+        if work_exhausted {
+            break;
+        }
         if visited[start] {
             continue;
         }
@@ -1129,6 +1195,10 @@ fn resolve_class_label_positions(
         let mut stack = vec![start];
         let mut comp = Vec::new();
         while let Some(u) = stack.pop() {
+            if !limits::charge_work(n.max(1) as u64) {
+                work_exhausted = true;
+                break;
+            }
             comp.push(u);
             for v in 0..n {
                 if !visited[v] && aabb_overlap_padded(init_rects[u], init_rects[v], 4.0) {
@@ -1137,6 +1207,9 @@ fn resolve_class_label_positions(
                 }
             }
         }
+        if work_exhausted {
+            break;
+        }
         comp.sort_unstable();
         clusters.push(comp);
     }
@@ -1144,13 +1217,21 @@ fn resolve_class_label_positions(
     let mut placed: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(n);
     let mut out_pts: Vec<Point> = labels.iter().map(|(_, mid, _)| *mid).collect();
 
-    let all_clear = |cands: &[Point], indices: &[usize], placed: &[(f32, f32, f32, f32)]| -> bool {
+    let all_clear = |cands: &[Point],
+                     indices: &[usize],
+                     placed: &[(f32, f32, f32, f32)],
+                     exhausted: &mut bool|
+     -> bool {
         let rects: Vec<(f32, f32, f32, f32)> = indices
             .iter()
             .zip(cands)
             .map(|(&idx, p)| pill_aabb(p.x, p.y, &labels[idx].2))
             .collect();
         for (a_i, &ra) in rects.iter().enumerate() {
+            if !limits::charge_work((placed.len() + obstacles.len()).max(1) as u64) {
+                *exhausted = true;
+                return false;
+            }
             if placed.iter().any(|&rb| aabb_overlap_padded(ra, rb, 4.0))
                 || obstacles.iter().any(|&ob| aabb_overlap_padded(ra, ob, 2.0))
             {
@@ -1165,8 +1246,14 @@ fn resolve_class_label_positions(
         true
     };
 
-    for mut comp in clusters {
+    'clusters: for mut comp in clusters {
+        if work_exhausted {
+            break 'clusters;
+        }
         if comp.len() == 1 {
+            if !limits::charge_work((placed.len() + obstacles.len()).max(1) as u64) {
+                break 'clusters;
+            }
             let i = comp[0];
             let r0 = init_rects[i];
             let pos = if !placed.iter().any(|&p| aabb_overlap_padded(r0, p, 4.0)) {
@@ -1174,10 +1261,21 @@ fn resolve_class_label_positions(
             } else {
                 let (rel_idx, orig_mid, ref ft) = labels[i];
                 let (pts, has_cards) = rels[rel_idx];
-                find_clear_pill_pos(orig_mid, ft, pts, has_cards, &placed, obstacles)
+                find_clear_pill_pos(
+                    orig_mid,
+                    ft,
+                    pts,
+                    has_cards,
+                    &placed,
+                    obstacles,
+                    &mut work_exhausted,
+                )
             };
             out_pts[i] = pos;
             placed.push(pill_aabb(pos.x, pos.y, &labels[i].2));
+            if work_exhausted {
+                break 'clusters;
+            }
             continue;
         }
 
@@ -1263,13 +1361,16 @@ fn resolve_class_label_positions(
                 }
                 cands.push(point_and_tangent_at_arc(pts, s).0);
             }
-            if fits_all && all_clear(&cands, &comp, &placed) {
+            if fits_all && all_clear(&cands, &comp, &placed, &mut work_exhausted) {
                 for (&idx, pos) in comp.iter().zip(cands) {
                     out_pts[idx] = pos;
                     placed.push(pill_aabb(pos.x, pos.y, &labels[idx].2));
                 }
                 committed = true;
                 break;
+            }
+            if work_exhausted {
+                break 'clusters;
             }
         }
         if committed {
@@ -1288,13 +1389,16 @@ fn resolve_class_label_positions(
                         Point::from((labels[idx].1.x, y))
                     })
                     .collect();
-                if all_clear(&cands, &comp, &placed) {
+                if all_clear(&cands, &comp, &placed, &mut work_exhausted) {
                     for (&idx, pos) in comp.iter().zip(cands) {
                         out_pts[idx] = pos;
                         placed.push(pill_aabb(pos.x, pos.y, &labels[idx].2));
                     }
                     committed = true;
                     break;
+                }
+                if work_exhausted {
+                    break 'clusters;
                 }
             }
         }
@@ -1304,11 +1408,25 @@ fn resolve_class_label_positions(
 
         // Strategy 3: Greedy fallback with tangent + perpendicular search.
         for idx in comp {
+            if work_exhausted {
+                break 'clusters;
+            }
             let (rel_idx, orig_mid, ref ft) = labels[idx];
             let (pts, has_cards) = rels[rel_idx];
-            let pos = find_clear_pill_pos(orig_mid, ft, pts, has_cards, &placed, obstacles);
+            let pos = find_clear_pill_pos(
+                orig_mid,
+                ft,
+                pts,
+                has_cards,
+                &placed,
+                obstacles,
+                &mut work_exhausted,
+            );
             out_pts[idx] = pos;
             placed.push(pill_aabb(pos.x, pos.y, ft));
+            if work_exhausted {
+                break 'clusters;
+            }
         }
     }
 

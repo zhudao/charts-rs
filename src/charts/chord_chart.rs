@@ -232,7 +232,7 @@ impl ChordChart {
 
     /// The arcs of the nodes and of the ends of every link, or `None` when
     /// there is nothing to draw.
-    fn layout(&self) -> Option<(Vec<LayoutNode>, Vec<LayoutLink>)> {
+    fn layout(&self) -> canvas::Result<Option<(Vec<LayoutNode>, Vec<LayoutLink>)>> {
         // Collect node names, preserving explicit order then link order.
         let mut names: Vec<&str> = vec![];
         let mut explicit_color: Vec<Option<Color>> = vec![];
@@ -266,8 +266,11 @@ impl ChordChart {
             });
         }
         if links.is_empty() {
-            return None;
+            return Ok(None);
         }
+
+        super::limits::charge_nodes(names.len())?;
+        super::limits::charge_edges(links.len())?;
 
         let count = names.len();
         let mut nodes: Vec<LayoutNode> = names
@@ -296,7 +299,7 @@ impl ChordChart {
         let active = nodes.iter().filter(|n| n.value > 0.0).count();
         let total: f32 = nodes.iter().map(|n| n.value).sum();
         if active == 0 || !total.is_finite() || total <= 0.0 {
-            return None;
+            return Ok(None);
         }
         let gap = if active > 1 && self.node_gap.is_finite() {
             self.node_gap.clamp(0.0, 180.0 / active as f32)
@@ -321,6 +324,11 @@ impl ChordChart {
         // previous node from its start, so the ribbons fan out without
         // crossing next to their node; links between the same two nodes are
         // laid in opposite orders at either end for the same reason.
+        let work = (nodes.len() as u64)
+            .saturating_mul(links.len() as u64)
+            .saturating_add((nodes.len() as u64).saturating_mul(nodes.len() as u64))
+            .saturating_add(links.len() as u64);
+        super::limits::charge_constructive_work(work, "chord layout")?;
         for (index, node) in nodes.iter().enumerate() {
             let mut ends: Vec<(usize, usize)> = links
                 .iter()
@@ -359,12 +367,26 @@ impl ChordChart {
                 }
             }
         }
-        Some((nodes, links))
+        Ok(Some((nodes, links)))
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -378,7 +400,7 @@ impl ChordChart {
         if content.width() <= 0.0 || content.height() <= 0.0 {
             return Ok(c);
         }
-        let Some((nodes, links)) = self.layout() else {
+        let Some((nodes, links)) = self.layout()? else {
             self.render_empty_text(content);
             return Ok(c);
         };
@@ -444,21 +466,18 @@ impl ChordChart {
         };
         let alpha = (opacity * 255.0).round() as u8;
 
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
         let classes = |tooltip: bool| -> Option<String> {
             let mut classes: Vec<&str> = vec![];
             if self.animation.is_some() {
                 classes.push("chord-anim");
             }
-            if tooltip {
+            if tooltip && show_css_tip {
                 classes.push("ct-trigger");
             }
             (!classes.is_empty()).then(|| classes.join(" "))
         };
-        let delay = |index: usize| {
-            self.animation
-                .as_ref()
-                .map(|a| format!("animation-delay:{}ms", index as u32 * a.delay))
-        };
+        let delay = |index: usize| self.animation.as_ref().map(|a| a.delay_style(index));
         let tip = |content: &mut canvas::Canvas, text: String, point: Point| {
             content.text_unmeasured(Text {
                 text,
@@ -517,7 +536,7 @@ impl ChordChart {
                     ("value".to_string(), format_float(link.value)),
                 ],
             });
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 // Half way along the ribbon, which bends towards the center.
                 let point = if link.source == link.target {
                     get_pie_point(cx, cy, ribbon_r / 2.0, middle(link.source_arc))
@@ -557,7 +576,7 @@ impl ChordChart {
                     ("value".to_string(), format_float(node.value)),
                 ],
             });
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 let middle = (node.start + node.end) / 2.0;
                 tip(
                     &mut content,
@@ -570,7 +589,7 @@ impl ChordChart {
         // ── Node labels ───────────────────────────────────────────────────────
         // Around the ring; one that would run into its neighbour is left out.
         let mut boxes = LabelBoxes::new(true);
-        for (node, (text, width, height)) in nodes.iter().zip(labels) {
+        for (index, (node, (text, width, height))) in nodes.iter().zip(labels).enumerate() {
             if text.is_empty() {
                 continue;
             }
@@ -595,6 +614,7 @@ impl ChordChart {
                 text_anchor: Some(at.anchor.to_string()),
                 dominant_baseline: Some("central".to_string()),
                 class: self.animation.as_ref().map(|_| "chord-fade".to_string()),
+                style: delay(index),
                 ..Default::default()
             });
         }
@@ -605,16 +625,20 @@ impl ChordChart {
                 "@keyframes chord-grow{{from{{transform:scale(0)}}to{{transform:scale(1)}}}} \
                  @keyframes chord-fade{{from{{opacity:0}}to{{opacity:1}}}} \
                  .chord-anim{{transform-origin:{}px {}px;animation:chord-grow {}ms {} both}} \
-                 .chord-fade{{animation:chord-fade {}ms {} both}} ",
+                 .chord-fade{{animation:chord-fade {}ms {} both}} {}",
                 format_float(cx + content.margin.left),
                 format_float(cy + content.margin.top),
                 anim.duration,
                 anim.safe_easing(),
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {
@@ -642,7 +666,7 @@ mod tests {
     fn nodes_share_the_circle() {
         let mut chart = ChordChart::new(vec![], links());
         chart.node_gap = 0.0;
-        let (nodes, links) = chart.layout().unwrap();
+        let (nodes, links) = chart.layout().unwrap().unwrap();
         // Every link counts at both of its nodes: 40 + 30 + 50 = 120.
         let arcs: Vec<(&str, f32, f32, f32)> = nodes
             .iter()
@@ -676,14 +700,14 @@ mod tests {
         let mut chart = ChordChart::new(vec![], links());
         chart.node_gap = 12.0;
         chart.start_angle = 90.0;
-        let (nodes, _) = chart.layout().unwrap();
+        let (nodes, _) = chart.layout().unwrap().unwrap();
         // 360 - 3 * 12 = 324 degrees for 120 units; half a gap before A.
         assert_eq!((96.0, 204.0), (nodes[0].start, nodes[0].end));
         assert_eq!((216.0, 297.0), (nodes[1].start, nodes[1].end));
         assert_eq!((309.0, 444.0), (nodes[2].start, nodes[2].end));
         // A gap cannot take more than half the circle from the nodes.
         chart.node_gap = 1000.0;
-        let (nodes, _) = chart.layout().unwrap();
+        let (nodes, _) = chart.layout().unwrap().unwrap();
         assert_eq!(60.0, nodes[0].end - nodes[0].start);
     }
 
@@ -693,7 +717,7 @@ mod tests {
             vec![],
             vec![("A", "B", 10.0).into(), ("B", "A", 20.0).into()],
         );
-        let (_, links) = chart.layout().unwrap();
+        let (_, links) = chart.layout().unwrap().unwrap();
         let (first, second) = (&links[0], &links[1]);
         // At A the first link comes first, at B it comes last.
         assert!(first.source_arc.0 < second.target_arc.0);

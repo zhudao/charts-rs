@@ -19,11 +19,13 @@ mod class;
 mod er;
 mod flowchart;
 mod git_graph;
+mod journey;
 mod kanban;
 mod mindmap;
 mod packet;
 mod preprocess;
 mod quadrant;
+mod requirement;
 mod sequence;
 mod state;
 
@@ -53,13 +55,13 @@ use preprocess::{DiagramKind, preprocess};
 /// `mindmap`, `quadrantChart`, `pie`, `gantt`, `sankey-beta`, `xychart-beta`,
 /// `radar-beta` / `radar`, `treemap-beta` / `treemap`, `timeline`,
 /// `packet-beta` / `packet`, `kanban`, `gitGraph`, `block-beta` / `block`,
-/// and `architecture-beta` / `architecture`, inheriting styling from the active
-/// `charts-rs` [`Theme`](crate::Theme).
+/// `architecture-beta` / `architecture`, `journey`, and `requirementDiagram`,
+/// inheriting styling from the active `charts-rs` [`Theme`](crate::Theme).
 ///
 /// By default (`width == 0.0` and `height == 0.0`), graph/diagram engines
 /// (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`,
 /// `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`,
-/// `architecture-beta`)
+/// `architecture-beta`, `journey`, `requirementDiagram`)
 /// size their SVG canvas automatically to fit the
 /// laid-out diagram; setting `width` and/or `height` scales the diagram
 /// proportionally via `viewBox`.
@@ -78,6 +80,7 @@ pub struct MermaidChart {
     /// of frontmatter / `%%{init}%%` `themeVariables`).
     pub theme_variables: HashMap<String, String>,
     theme_name: Option<String>,
+    custom_theme: Option<Arc<Theme>>,
     explicit_background: bool,
     explicit_font_family: bool,
     explicit_sketch: bool,
@@ -92,6 +95,7 @@ impl Default for MermaidChart {
             source: String::new(),
             allow_links: true,
             theme_name: None,
+            custom_theme: None,
             theme_variables: HashMap::new(),
             explicit_background: false,
             explicit_font_family: false,
@@ -128,6 +132,7 @@ impl MermaidChart {
             source: source.into(),
             allow_links: true,
             theme_name: (!theme.is_empty()).then(|| theme.to_string()),
+            custom_theme: None,
             theme_variables: HashMap::new(),
             explicit_background: false,
             explicit_font_family: false,
@@ -143,15 +148,40 @@ impl MermaidChart {
         chart
     }
 
+    pub(crate) fn new_with_resolved_theme(source: impl Into<String>, theme: Arc<Theme>) -> Self {
+        let mut chart = Self {
+            base: ChartBase::default(),
+            source: source.into(),
+            allow_links: true,
+            theme_name: None,
+            custom_theme: Some(Arc::clone(&theme)),
+            theme_variables: HashMap::new(),
+            explicit_background: false,
+            explicit_font_family: false,
+            explicit_sketch: false,
+            effective_theme_variables: BTreeMap::new(),
+            effective_theme_is_base: false,
+        };
+        let mut y_axis_configs = vec![];
+        chart.base.fill_theme(theme, &mut y_axis_configs);
+        chart.base.width = 0.0;
+        chart.base.height = 0.0;
+        chart
+    }
+
     /// Creates a Mermaid chart from a JSON options document.
     pub fn from_json(data: &str) -> Result<Self> {
         let value: serde_json::Value = serde_json::from_str(data)?;
         super::schema::validate(&value, &[super::schema::MERMAID_FIELDS])?;
 
-        let theme = get_string_from_value(&value, "theme").unwrap_or_default();
-        check_theme_name(&theme)?;
         let source = get_string_from_value(&value, "source").unwrap_or_default();
-        let mut chart = Self::new_with_theme(source, &theme);
+        let mut chart = if value.get("theme").is_some_and(serde_json::Value::is_object) {
+            Self::new_with_resolved_theme(source, super::theme::resolve_option_theme(&value)?)
+        } else {
+            let theme = get_string_from_value(&value, "theme").unwrap_or_default();
+            check_theme_name(&theme)?;
+            Self::new_with_theme(source, &theme)
+        };
 
         if let Some(width) = get_f32_from_value(&value, "width") {
             chart.width = width;
@@ -179,6 +209,9 @@ impl MermaidChart {
         if let Some(compact) = get_bool_from_value(&value, "compact") {
             chart.compact = compact;
         }
+        if let Some(text_as_paths) = get_bool_from_value(&value, "text_as_paths") {
+            chart.text_as_paths = text_as_paths;
+        }
         if let Some(allow_links) = get_bool_from_value(&value, "allow_links") {
             chart.allow_links = allow_links;
         }
@@ -186,6 +219,7 @@ impl MermaidChart {
             chart.base.sketch = sketch;
             chart.explicit_sketch = true;
         }
+        chart.base.apply_diagram_interaction_json(&value);
         if let Some(tv) = value.get("theme_variables").and_then(|v| v.as_object()) {
             for (k, v) in tv {
                 let val = match v {
@@ -208,6 +242,8 @@ impl MermaidChart {
         if let Some(texts) = get_texts_from_value(&value, "texts") {
             chart.texts = texts;
         }
+        let light_for_dark = chart.initial_theme();
+        chart.base.dark_theme = super::theme::resolve_option_dark_theme(&value, &light_for_dark)?;
 
         Ok(chart)
     }
@@ -222,8 +258,29 @@ impl MermaidChart {
         self.explicit_sketch || self.base.explicit_sketch || self.base.sketch.is_some()
     }
 
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<Theme>) -> Self {
+        let light = self.initial_theme();
+        let custom_bg = self.has_custom_background();
+        let mut dc = self.clone();
+        dc.custom_theme = Some(std::sync::Arc::clone(dark));
+        dc.theme_name = None;
+        super::adaptive::apply_diagram_dark_theme_delta(&mut dc.base, &light, dark, custom_bg);
+        dc
+    }
+
     /// Renders the diagram and returns `(svg, actual_width, actual_height)`.
     pub(crate) fn render(&self) -> Result<(String, f32, f32)> {
+        super::adaptive::render_diagram_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            Self::initial_theme,
+            Self::to_dark_pass,
+            Self::render_single,
+        )
+    }
+
+    fn render_single(&self) -> Result<(String, f32, f32)> {
         if self.source.trim().is_empty() {
             return Err(Error::Mermaid {
                 line: None,
@@ -243,7 +300,10 @@ impl MermaidChart {
                 .clone()
                 .unwrap_or_else(get_default_theme_name),
         };
-        if self.theme_name.as_deref().unwrap_or("").is_empty() || prep.init_config.theme_is_base {
+        if self.custom_theme.is_none()
+            && (self.theme_name.as_deref().unwrap_or("").is_empty()
+                || prep.init_config.theme_is_base)
+        {
             if let Some(dm) = style::lookup_theme_var(&merged_vars, "darkMode") {
                 if dm.trim().eq_ignore_ascii_case("true") {
                     effective_theme = THEME_DARK.to_string();
@@ -261,7 +321,9 @@ impl MermaidChart {
                 };
             }
         }
-        check_theme_name(&effective_theme)?;
+        if self.custom_theme.is_none() {
+            check_theme_name(&effective_theme)?;
+        }
 
         let mut effective_chart = self.clone();
         if !self.has_custom_font_family() {
@@ -273,11 +335,7 @@ impl MermaidChart {
                 effective_chart.base.font_family = ff.clone();
             }
         }
-        let orig_theme = self
-            .theme_name
-            .as_deref()
-            .map(get_theme)
-            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        let orig_theme = self.initial_theme();
         if !merged_vars.is_empty() {
             if effective_chart.base.title.font.color == orig_theme.title.font.color {
                 effective_chart.base.title.font.color = super::color::Color::default();
@@ -441,9 +499,22 @@ impl MermaidChart {
                 effective_init.xychart_show_legend,
                 &prep.lines,
             ),
+            DiagramKind::Journey => journey::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
+            DiagramKind::Requirement => requirement::render(
+                chart_ref,
+                &effective_theme,
+                prep.title.as_deref(),
+                &prep.lines,
+            ),
             #[cfg(feature = "c4")]
             DiagramKind::C4 => {
-                let parsed = super::c4::parse_mermaid_c4(&self.source)?;
+                let parsed =
+                    super::c4::parse_mermaid_c4(&self.source).map_err(retag_c4_err_as_mermaid)?;
                 let (resolved_theme, palette) =
                     chart_ref.resolve_theme_and_palette(&effective_theme);
                 let font_family = chart_ref.resolved_font_family(&resolved_theme);
@@ -465,12 +536,31 @@ impl MermaidChart {
                     font_family: &font_family,
                     allow_links: chart_ref.allow_links,
                 };
-                super::diagram::c4::render(&ctx, &parsed)
+                super::diagram::c4::render(&ctx, &parsed).map_err(retag_c4_err_as_mermaid)
             }
         }?;
         let svg =
             inject_svg_accessibility(svg, prep.acc_title.as_deref(), prep.acc_descr.as_deref());
         Ok((svg, w, h))
+    }
+
+    pub(crate) fn base_theme(&self, theme_name: &str) -> Arc<Theme> {
+        self.custom_theme
+            .as_ref()
+            .map(Arc::clone)
+            .unwrap_or_else(|| get_theme(theme_name))
+    }
+
+    fn initial_theme(&self) -> Arc<Theme> {
+        self.custom_theme
+            .as_ref()
+            .map(Arc::clone)
+            .unwrap_or_else(|| {
+                self.theme_name
+                    .as_deref()
+                    .map(get_theme)
+                    .unwrap_or_else(|| get_theme(&get_default_theme_name()))
+            })
     }
 
     pub(crate) fn has_custom_background(&self) -> bool {
@@ -479,11 +569,7 @@ impl MermaidChart {
         }
         // Detect builder overrides (`chart.background_color = ...`) against the
         // theme filled at construction time.
-        let orig_theme = self
-            .theme_name
-            .as_deref()
-            .map(get_theme)
-            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        let orig_theme = self.initial_theme();
         self.base.background_color != orig_theme.background_color
     }
 
@@ -491,11 +577,7 @@ impl MermaidChart {
         if self.explicit_font_family {
             return true;
         }
-        let orig_theme = self
-            .theme_name
-            .as_deref()
-            .map(get_theme)
-            .unwrap_or_else(|| get_theme(&get_default_theme_name()));
+        let orig_theme = self.initial_theme();
         !self.base.font_family.is_empty() && self.base.font_family != orig_theme.font_family
     }
 
@@ -551,7 +633,7 @@ impl MermaidChart {
         &self,
         theme_name: &str,
     ) -> (Arc<Theme>, style::DiagramPalette) {
-        let base_theme = get_theme(theme_name);
+        let base_theme = self.base_theme(theme_name);
         let bg_override = self
             .has_custom_background()
             .then_some(self.base.background_color);
@@ -649,6 +731,26 @@ impl MermaidChart {
             self.has_custom_background(),
         );
         (Arc::new(resolved), palette)
+    }
+}
+
+#[cfg(feature = "c4")]
+fn retag_c4_err_as_mermaid(err: Error) -> Error {
+    match err {
+        Error::Diagram {
+            language: "c4",
+            line,
+            code,
+            message,
+            suggestion,
+        } => Error::Diagram {
+            language: "mermaid",
+            line,
+            code,
+            message,
+            suggestion,
+        },
+        other => other,
     }
 }
 
@@ -814,7 +916,7 @@ fn inject_svg_accessibility(
 /// Validates a Mermaid diagram source string without returning the SVG output.
 ///
 /// Runs preprocessing, syntax parsing, and semantic checks (such as cycle
-/// detection in Sankey diagrams or all-zero Pie charts) for all 19 supported
+/// detection in Sankey diagrams or all-zero Pie charts) for all 21 supported
 /// diagram types, returning a line-numbered [`Error::Mermaid`] on failure.
 #[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
 pub fn mermaid_validate(source: &str) -> Result<()> {
@@ -843,8 +945,9 @@ pub fn mermaid_to_svg_with_theme(source: &str, theme: &str) -> Result<String> {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct MermaidCapabilities {
-    /// Canonical diagram header keywords for the 19 implemented Mermaid
-    /// diagram types.
+    /// Canonical diagram header keywords for the 21 implemented Mermaid
+    /// diagram types (plus 5 Mermaid C4 diagram types when the `c4` feature is
+    /// enabled).
     pub supported_diagrams: &'static [&'static str],
     /// Supported alias -> canonical diagram header keyword pairs.
     pub diagram_aliases: &'static [(&'static str, &'static str)],
@@ -888,6 +991,8 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
                 "gitGraph",
                 "block-beta",
                 "architecture-beta",
+                "journey",
+                "requirementDiagram",
                 "C4Context",
                 "C4Container",
                 "C4Component",
@@ -915,6 +1020,8 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
                 "gitGraph",
                 "block-beta",
                 "architecture-beta",
+                "journey",
+                "requirementDiagram",
             ]
         },
         diagram_aliases: &[
@@ -930,16 +1037,14 @@ pub fn mermaid_capabilities() -> MermaidCapabilities {
             ("architecture", "architecture-beta"),
         ],
         unsupported_diagrams: if cfg!(feature = "c4") {
-            &["journey", "requirementDiagram", "zenuml"]
+            &["zenuml"]
         } else {
             &[
-                "journey",
                 "C4Context",
                 "C4Container",
                 "C4Component",
                 "C4Dynamic",
                 "C4Deployment",
-                "requirementDiagram",
                 "zenuml",
             ]
         },

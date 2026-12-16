@@ -20,7 +20,7 @@ use std::collections::HashSet;
 #[test]
 fn list_chart_types_is_complete_sorted_and_unique() {
     let types = list_chart_types();
-    let expected_len = 32
+    let expected_len = 33
         + usize::from(cfg!(feature = "mermaid"))
         + usize::from(cfg!(feature = "dot"))
         + usize::from(cfg!(feature = "wavedrom"))
@@ -107,14 +107,23 @@ fn chart_json_schema_is_valid_draft_2020_12_for_every_chart_type() {
             .unwrap_or_else(|| panic!("{chart_type}: properties must be an object"));
         assert!(!props.is_empty(), "{chart_type}: empty properties");
 
-        // Every chart accepts `theme`, with enum matching list_themes().
+        // Every chart accepts `theme`, either a registered theme name or an inline theme object.
         let theme_prop = props
             .get("theme")
             .unwrap_or_else(|| panic!("{chart_type}: missing `theme` property"));
+        let one_of = theme_prop["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{chart_type}: `theme` schema must use oneOf: {theme_prop}"));
+        assert_eq!(one_of.len(), 2, "{chart_type}: theme oneOf len");
         assert_eq!(
-            theme_prop["enum"].as_array(),
+            one_of[0]["enum"].as_array(),
             Some(&themes),
             "{chart_type}: theme enum should match list_themes()"
+        );
+        assert_eq!(one_of[1]["type"], "object", "{chart_type}: theme object");
+        assert!(
+            one_of[1]["properties"]["background_color"].is_object(),
+            "{chart_type}: inline theme object should list theme fields"
         );
     }
 
@@ -241,6 +250,7 @@ fn render_chart_from_json_works_for_every_chart_type() {
             "table" => Some("asset/table_chart/sparkline.json"),
             "theme_river" => Some("asset/theme_river_chart/integration.json"),
             "timeline" => Some("asset/timeline_chart/basic.json"),
+            "venn" => Some("asset/venn_chart/basic.json"),
             "word_cloud" => Some("asset/word_cloud_chart/basic.json"),
             "tree" => Some("asset/tree_chart/integration.json"),
             _ => None,
@@ -297,7 +307,7 @@ fn mermaid_capabilities_matches_renderer_and_serializes_to_json() {
 
     let caps = mermaid_capabilities();
     let json = serde_json::to_value(&caps).expect("MermaidCapabilities must serialize to JSON");
-    let expected_diagrams = if cfg!(feature = "c4") { 24 } else { 19 };
+    let expected_diagrams = if cfg!(feature = "c4") { 26 } else { 21 };
     assert_eq!(caps.supported_diagrams.len(), expected_diagrams);
     assert_eq!(caps.diagram_aliases.len(), 10);
     assert!(
@@ -378,6 +388,11 @@ fn mermaid_capabilities_matches_renderer_and_serializes_to_json() {
             }
             "architecture-beta" | "architecture" => {
                 format!("{kw}\n  service a(server)[API]\n  service b(database)[DB]\n  a:R --> L:b")
+            }
+            "journey" => "journey\n  title Trip\n  section Day\n    Pack: 5: Me".to_string(),
+            "requirementDiagram" => {
+                "requirementDiagram\n  requirement r1 {\n    id: 1\n    text: must work\n    risk: low\n    verifymethod: test\n  }"
+                    .to_string()
             }
             "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => {
                 format!("{kw}\n  Person(u, \"User\")\n  System(s, \"App\")\n  Rel(u, s, \"Uses\")")
@@ -750,7 +765,7 @@ fn validate_chart_json_checks_mermaid_required_and_syntax() {
 
     let syntax = validate_chart_json(
         "mermaid",
-        &serde_json::json!({"source": "journey\n  title Trip"}),
+        &serde_json::json!({"source": "zenuml\n  A->B: hi"}),
     )
     .unwrap();
     assert_eq!(syntax.len(), 1);
@@ -934,6 +949,78 @@ fn chart_catalog_and_render_chart_from_value() {
     }
 
     assert!(render_chart_from_value("nope", &serde_json::json!({})).is_err());
+}
+
+#[test]
+fn chart_catalog_guides_and_disambiguation_rules() {
+    use charts_rs::{chart_catalog, chart_disambiguation_rules, list_chart_types};
+
+    let enabled = list_chart_types();
+    let catalog = chart_catalog();
+    assert_eq!(catalog.len(), enabled.len());
+
+    let expected_diagrams = [
+        "mermaid", "dot", "wavedrom", "svgbob", "c4", "dbml", "plantuml", "d2",
+    ];
+    for info in &catalog {
+        let expected_category = if expected_diagrams.contains(&info.name) {
+            "diagram"
+        } else {
+            "core"
+        };
+        assert_eq!(info.category, expected_category, "{}", info.name);
+        assert!(!info.best_for.is_empty(), "{}", info.name);
+        assert!(!info.avoid_when.is_empty(), "{}", info.name);
+        assert!(!info.primary_keys.is_empty(), "{}", info.name);
+        assert!(!info.note.is_empty(), "{}", info.name);
+        for alt in &info.alternatives {
+            assert!(
+                enabled.contains(alt),
+                "{} lists non-enabled alternative `{alt}`",
+                info.name
+            );
+        }
+        let serialized = serde_json::to_value(info).expect("ChartInfo serializes");
+        assert!(serialized["best_for"].is_string());
+        assert!(serialized["avoid_when"].is_string());
+        assert!(serialized["primary_keys"].is_array());
+        assert!(serialized["key_options"].is_array());
+    }
+
+    let multi = catalog.iter().find(|c| c.name == "multi").unwrap();
+    assert!(multi.alternatives.is_empty());
+
+    let rules = chart_disambiguation_rules();
+    assert!(rules.len() >= 5);
+    #[cfg(feature = "mermaid")]
+    assert!(
+        rules
+            .iter()
+            .any(|r| r.topic == "Core JSON charts vs mermaid chart adapters")
+    );
+    #[cfg(all(
+        feature = "mermaid",
+        feature = "dot",
+        feature = "wavedrom",
+        feature = "svgbob",
+        feature = "c4",
+        feature = "dbml",
+        feature = "plantuml",
+        feature = "d2"
+    ))]
+    assert_eq!(rules.len(), 7);
+    for rule in &rules {
+        assert!(!rule.topic.is_empty());
+        assert!(!rule.rule.is_empty());
+        assert!(rule.chart_types.len() >= 2);
+        for ct in &rule.chart_types {
+            assert!(enabled.contains(ct));
+        }
+        let serialized = serde_json::to_value(rule).expect("DisambiguationRule serializes");
+        assert!(serialized["topic"].is_string());
+        assert!(serialized["chart_types"].is_array());
+        assert!(serialized["rule"].is_string());
+    }
 }
 
 #[test]
@@ -1296,7 +1383,7 @@ fn llms_txt_minimal_examples_validate_and_render() {
         }
     }
 
-    assert_eq!(parsed.len(), 40, "expected 40 minimal examples in llms.txt");
+    assert_eq!(parsed.len(), 41, "expected 41 minimal examples in llms.txt");
     for &t in list_chart_types() {
         assert!(parsed.contains(&t), "missing minimal example for `{t}`");
     }
@@ -1425,4 +1512,480 @@ fn multi_and_map_schema_fixes() {
         .unwrap()
         .is_empty()
     );
+}
+
+#[test]
+fn render_limits_structural_svg_bytes_nesting_and_layout_work() {
+    use charts_rs::{
+        RenderLimits, render_chart_from_value_with_limits, validate_chart_json_with_limits,
+    };
+
+    let def = RenderLimits::default();
+    assert_eq!(def.max_nodes, 2_000);
+    assert_eq!(def.max_edges, 8_000);
+    assert_eq!(def.max_nesting_depth, 64);
+    assert_eq!(def.max_layout_work, 2_000_000);
+    assert_eq!(def.max_svg_bytes, 16 * 1024 * 1024);
+
+    // 1. MultiChart cumulative max_nodes overflow across children (each child alone <= 10).
+    let make_graph = |prefix: &str| {
+        serde_json::json!({
+            "type": "graph",
+            "nodes": [
+                {"name": format!("{prefix}1")},
+                {"name": format!("{prefix}2")},
+                {"name": format!("{prefix}3")},
+                {"name": format!("{prefix}4")}
+            ],
+            "links": [
+                {"source": format!("{prefix}1"), "target": format!("{prefix}2")}
+            ]
+        })
+    };
+    let single = make_graph("A");
+    let mut multi_limits = RenderLimits::default();
+    multi_limits.max_nodes = 10;
+    assert!(
+        validate_chart_json_with_limits("graph", &single, &multi_limits)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(render_chart_from_value_with_limits("graph", &single, &multi_limits).is_ok());
+
+    let multi_over = serde_json::json!({
+        "child_charts": [make_graph("A"), make_graph("B"), make_graph("C")]
+    });
+    let multi_issues =
+        validate_chart_json_with_limits("multi", &multi_over, &multi_limits).unwrap();
+    assert!(
+        multi_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_nodes")),
+        "{multi_issues:?}"
+    );
+    let err = render_chart_from_value_with_limits("multi", &multi_over, &multi_limits).unwrap_err();
+    assert_eq!(err.code(), "limit_exceeded", "{err:?}");
+
+    // Grid MultiChart measurement passes must not double-count total_nodes == max_nodes.
+    let mut exact_limits = RenderLimits::default();
+    exact_limits.max_nodes = 8;
+    let multi_exact_grid = serde_json::json!({
+        "columns": 2,
+        "child_charts": [make_graph("A"), make_graph("B")]
+    });
+    assert!(
+        validate_chart_json_with_limits("multi", &multi_exact_grid, &exact_limits)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(render_chart_from_value_with_limits("multi", &multi_exact_grid, &exact_limits).is_ok());
+
+    // 2. max_svg_bytes
+    let mut svg_limits = RenderLimits::default();
+    svg_limits.max_svg_bytes = 128;
+    let bar = serde_json::json!({
+        "x_axis_data": ["A", "B"],
+        "series_list": [{"name": "S", "data": [10, 20]}]
+    });
+    let svg_err = render_chart_from_value_with_limits("bar", &bar, &svg_limits).unwrap_err();
+    assert_eq!(svg_err.code(), "limit_exceeded", "{svg_err:?}");
+    assert!(svg_err.to_string().contains("max_svg_bytes"), "{svg_err}");
+
+    // 3. Deep tree / sunburst nesting depth (both moderate custom cap and 300-deep stack guard).
+    fn build_tree(depth: usize) -> serde_json::Value {
+        let mut node = serde_json::json!({"name": format!("leaf_{depth}"), "value": 10});
+        for d in (0..depth).rev() {
+            node = serde_json::json!({
+                "name": format!("n_{d}"),
+                "value": 10,
+                "children": [node]
+            });
+        }
+        serde_json::json!({"series_data": [node]})
+    }
+
+    let mut depth_limits = RenderLimits::default();
+    depth_limits.max_nesting_depth = 8;
+    let ok_tree = build_tree(8);
+    assert!(
+        validate_chart_json_with_limits("tree", &ok_tree, &depth_limits)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(render_chart_from_value_with_limits("tree", &ok_tree, &depth_limits).is_ok());
+
+    let deep_tree = build_tree(12);
+    let tree_issues = validate_chart_json_with_limits("tree", &deep_tree, &depth_limits).unwrap();
+    assert!(
+        tree_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_nesting_depth")),
+        "{tree_issues:?}"
+    );
+    let tree_err =
+        render_chart_from_value_with_limits("tree", &deep_tree, &depth_limits).unwrap_err();
+    assert_eq!(tree_err.code(), "limit_exceeded", "{tree_err:?}");
+
+    // Iterative 300-deep tree value must reject cleanly without overflowing the stack.
+    let extreme_tree = build_tree(300);
+    let extreme_issues =
+        validate_chart_json_with_limits("sunburst", &extreme_tree, &RenderLimits::default())
+            .unwrap();
+    assert!(
+        extreme_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_nesting_depth")),
+        "{extreme_issues:?}"
+    );
+    let extreme_err =
+        render_chart_from_value_with_limits("sunburst", &extreme_tree, &RenderLimits::default())
+            .unwrap_err();
+    assert_eq!(extreme_err.code(), "limit_exceeded", "{extreme_err:?}");
+
+    // 4. T6 Optimization determinism under tiny max_layout_work = 500 (never errors, byte-identical).
+    let mut opt_limits = RenderLimits::default();
+    opt_limits.max_layout_work = 500;
+
+    let graph_doc = serde_json::json!({
+        "nodes": (0..18).map(|i| serde_json::json!({"name": format!("N{i}"), "value": 10 + i})).collect::<Vec<_>>(),
+        "links": (0..30).map(|i| serde_json::json!({"source": format!("N{}", i % 18), "target": format!("N{}", (i * 5 + 3) % 18), "value": 1})).collect::<Vec<_>>()
+    });
+    let g1 = render_chart_from_value_with_limits("graph", &graph_doc, &opt_limits).unwrap();
+    let g2 = render_chart_from_value_with_limits("graph", &graph_doc, &opt_limits).unwrap();
+    assert_eq!(g1, g2);
+    assert!(!g1.contains("NaN") && !g1.contains("inf"));
+
+    let sankey_doc = serde_json::json!({
+        "nodes": [{"name": "A"}, {"name": "B"}, {"name": "C"}, {"name": "D"}, {"name": "E"}],
+        "links": [
+            {"source": "A", "target": "C", "value": 10},
+            {"source": "B", "target": "C", "value": 8},
+            {"source": "C", "target": "D", "value": 9},
+            {"source": "C", "target": "E", "value": 9}
+        ]
+    });
+    let s1 = render_chart_from_value_with_limits("sankey", &sankey_doc, &opt_limits).unwrap();
+    let s2 = render_chart_from_value_with_limits("sankey", &sankey_doc, &opt_limits).unwrap();
+    assert_eq!(s1, s2);
+    assert!(!s1.contains("NaN") && !s1.contains("inf"));
+
+    let wc_doc = serde_json::json!({
+        "words": (0..25).map(|i| serde_json::json!({"name": format!("word_{i}_label"), "value": 100 - i})).collect::<Vec<_>>()
+    });
+    let w1 = render_chart_from_value_with_limits("word_cloud", &wc_doc, &opt_limits).unwrap();
+    let w2 = render_chart_from_value_with_limits("word_cloud", &wc_doc, &opt_limits).unwrap();
+    assert_eq!(w1, w2);
+    assert!(!w1.contains("NaN") && !w1.contains("inf"));
+
+    // 5. T6 Constructive calculations abort with limit_exceeded / limit.max_layout_work.
+    let mut work_limits = RenderLimits::default();
+    work_limits.max_layout_work = 200;
+
+    let scatter_coords: Vec<f64> = (0..20).flat_map(|i| [i as f64, (i * 2) as f64]).collect();
+    let scatter_doc = serde_json::json!({
+        "contour": {"grid_size": 32, "levels": 4},
+        "series_list": [{"name": "Pts", "data": scatter_coords}]
+    });
+    let sc_issues = validate_chart_json_with_limits("scatter", &scatter_doc, &work_limits).unwrap();
+    assert!(
+        sc_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_layout_work")),
+        "{sc_issues:?}"
+    );
+    let sc_err =
+        render_chart_from_value_with_limits("scatter", &scatter_doc, &work_limits).unwrap_err();
+    assert_eq!(sc_err.code(), "limit_exceeded", "{sc_err:?}");
+
+    let violin_vals: Vec<f64> = (0..30).map(|i| i as f64).collect();
+    let violin_doc = serde_json::json!({
+        "x_axis_data": ["G1"],
+        "violin_series": [{"name": "V", "data": [violin_vals]}]
+    });
+    let bp_issues = validate_chart_json_with_limits("box_plot", &violin_doc, &work_limits).unwrap();
+    assert!(
+        bp_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_layout_work")),
+        "{bp_issues:?}"
+    );
+    let bp_err =
+        render_chart_from_value_with_limits("box_plot", &violin_doc, &work_limits).unwrap_err();
+    assert_eq!(bp_err.code(), "limit_exceeded", "{bp_err:?}");
+
+    let chord_nodes: Vec<_> = (0..12)
+        .map(|i| serde_json::json!({"name": format!("C{i}")}))
+        .collect();
+    let chord_links: Vec<_> = (0..18)
+        .map(|i| serde_json::json!({"source": format!("C{}", i % 12), "target": format!("C{}", (i + 3) % 12), "value": 10}))
+        .collect();
+    let chord_doc = serde_json::json!({
+        "nodes": chord_nodes,
+        "links": chord_links
+    });
+    let ch_issues = validate_chart_json_with_limits("chord", &chord_doc, &work_limits).unwrap();
+    assert!(
+        ch_issues
+            .iter()
+            .any(|i| i.code == "limit_exceeded" && i.feature == Some("limit.max_layout_work")),
+        "{ch_issues:?}"
+    );
+    let ch_err =
+        render_chart_from_value_with_limits("chord", &chord_doc, &work_limits).unwrap_err();
+    assert_eq!(ch_err.code(), "limit_exceeded", "{ch_err:?}");
+}
+
+#[test]
+fn inline_theme_object_applies_across_core_multi_and_diagrams_without_mutating_registry() {
+    use charts_rs::{
+        list_theme_name, render_chart_from_json, render_chart_from_value, render_fingerprint,
+        resolve_theme_value, validate_chart_json,
+    };
+
+    let fp_before = render_fingerprint();
+    let themes_before = list_theme_name();
+
+    // 1. Direct resolver helper merges `extends` and flat overrides and syncs `is_light`.
+    let custom = resolve_theme_value(&serde_json::json!({
+        "extends": "dark",
+        "background_color": "#09111f",
+        "series_colors": ["#11aabb", "#ee6622"]
+    }))
+    .unwrap();
+    assert!(!custom.is_light);
+    assert_eq!(custom.background_color, "#09111f".into());
+    assert_eq!(custom.series.colors[0], "#11aabb".into());
+
+    let flipped_light = resolve_theme_value(&serde_json::json!({
+        "extends": "dark",
+        "background_color": "#ffffff"
+    }))
+    .unwrap();
+    assert!(flipped_light.is_light);
+
+    // 2. Typo inside inline theme object returns `unknown_field` with nested path and suggestion.
+    let bad_issues = validate_chart_json(
+        "bar",
+        &serde_json::json!({
+            "theme": { "extends": "light", "backgrond_color": "#112233" },
+            "x_axis_data": ["A"],
+            "series_list": [{"name": "S", "data": [1]}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(bad_issues.len(), 1, "{bad_issues:?}");
+    assert_eq!(bad_issues[0].code, "unknown_field");
+    assert_eq!(bad_issues[0].path, "theme.backgrond_color");
+    assert_eq!(
+        bad_issues[0].suggestion.as_deref(),
+        Some("theme.background_color")
+    );
+
+    // Nested object inside `extends` is rejected cleanly.
+    let bad_extends = validate_chart_json(
+        "bar",
+        &serde_json::json!({
+            "theme": { "extends": {} }
+        }),
+    )
+    .unwrap();
+    assert_eq!(bad_extends[0].code, "invalid_type");
+    assert_eq!(bad_extends[0].path, "theme.extends");
+
+    // 3. Standard core chart + all previously theme-string-only core charts honor inline theme.
+    let bar_svg = render_chart_from_value(
+        "bar",
+        &serde_json::json!({
+            "theme": {
+                "extends": "light",
+                "background_color": "#131722",
+                "title_font_color": "#fef08a",
+                "series_colors": ["#00d1b2"]
+            },
+            "title_text": "Inline Bar",
+            "x_axis_data": ["A", "B"],
+            "series_list": [{"name": "S", "data": [3, 5]}]
+        }),
+    )
+    .unwrap();
+    assert!(
+        bar_svg.contains("#131722") && bar_svg.contains("#00D1B2"),
+        "{bar_svg}"
+    );
+
+    let table_svg = render_chart_from_value(
+        "table",
+        &serde_json::json!({
+            "theme": {
+                "extends": "dark",
+                "table_header_color": "#1a2b3c",
+                "table_border_color": "#456"
+            },
+            "data": [["Name", "Val"], ["A", "1"]]
+        }),
+    )
+    .unwrap();
+    assert!(
+        table_svg.contains("#1A2B3C") && table_svg.contains("#456"),
+        "{table_svg}"
+    );
+
+    let stat_svg = render_chart_from_value(
+        "stat",
+        &serde_json::json!({
+            "theme": { "table_border_color": "#ab12cd", "background_color": "#fefefe" },
+            "items": [{"label": "RPS", "value": 99.0}]
+        }),
+    )
+    .unwrap();
+    assert!(
+        stat_svg.contains("#AB12CD") && stat_svg.contains("#FEFEFE"),
+        "{stat_svg}"
+    );
+
+    let timeline_svg = render_chart_from_value(
+        "timeline",
+        &serde_json::json!({
+            "theme": {
+                "x_axis_stroke_color": "#cd34ef",
+                "series_colors": ["#119988"],
+                "background_color": "#fafafa"
+            },
+            "periods": [{"label": "Q1", "events": ["Launch"]}]
+        }),
+    )
+    .unwrap();
+    assert!(
+        timeline_svg.contains("#CD34EF")
+            && timeline_svg.contains("#198")
+            && timeline_svg.contains("#FAFAFA"),
+        "{timeline_svg}"
+    );
+
+    let radar_svg = render_chart_from_value(
+        "radar",
+        &serde_json::json!({
+            "theme": { "background_color": "#102030", "series_colors": ["#ff5500"] },
+            "indicators": [{"name": "A", "max": 10}, {"name": "B", "max": 10}, {"name": "C", "max": 10}],
+            "series_list": [{"name": "R", "data": [5, 7, 8]}]
+        }),
+    )
+    .unwrap();
+    assert!(
+        radar_svg.contains("#102030") && radar_svg.contains("#F50"),
+        "{radar_svg}"
+    );
+
+    let scatter_svg = render_chart_from_value(
+        "scatter",
+        &serde_json::json!({
+            "theme": { "y_axis_font_color": "#019876", "series_colors": ["#aa3377"] },
+            "x_axis_config": {},
+            "series_list": [{"name": "P", "data": [1, 2, 3, 4]}]
+        }),
+    )
+    .unwrap();
+    assert!(
+        scatter_svg.contains("#019876") && scatter_svg.contains("#A37"),
+        "{scatter_svg}"
+    );
+
+    // 4. MultiChart inherits inline theme object to heterogeneous children (grid bg + texts).
+    let multi_svg = render_chart_from_json(
+        "multi",
+        &serde_json::json!({
+            "columns": 2,
+            "theme": {
+                "extends": "dark",
+                "background_color": "#121826",
+                "sub_title_font_color": "#94a3b8",
+                "series_colors": ["#38bdf8"]
+            },
+            "texts": [{"text": "Footer", "left": 8, "bottom": 6, "reserve": true}],
+            "child_charts": [
+                {
+                    "type": "bar",
+                    "x_axis_data": ["X"],
+                    "series_list": [{"name": "B", "data": [10]}]
+                },
+                {
+                    "type": "table",
+                    "data": [["K", "V"], ["a", "1"]]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        multi_svg.contains("#121826") && multi_svg.contains("#38BDF8"),
+        "{multi_svg}"
+    );
+
+    // 5. Compiled diagram chart JSONs accept inline theme objects (including Mermaid adapters).
+    #[cfg(feature = "mermaid")]
+    {
+        let pie_svg = render_chart_from_value(
+            "mermaid",
+            &serde_json::json!({
+                "theme": { "background_color": "#18181b", "series_colors": ["#22c55e", "#eab308"] },
+                "source": "pie\n  \"Pass\" : 70\n  \"Fail\" : 30"
+            }),
+        )
+        .unwrap();
+        assert!(
+            pie_svg.contains("#18181B") && pie_svg.contains("#22C55E"),
+            "{pie_svg}"
+        );
+
+        let fc_svg = render_chart_from_value(
+            "mermaid",
+            &serde_json::json!({
+                "theme": { "background_color": "#1e1b4b", "series_colors": ["#f43f5e"] },
+                "source": "flowchart LR\n  A --> B"
+            }),
+        )
+        .unwrap();
+        assert!(fc_svg.contains("#1E1B4B"), "{fc_svg}");
+    }
+
+    // Global theme registry & render_fingerprint remain untouched.
+    assert_eq!(themes_before, list_theme_name());
+    assert_eq!(fp_before, render_fingerprint());
+}
+
+#[test]
+fn venn_stroke_width_allows_zero_and_schema_uses_minimum_zero() {
+    use charts_rs::{SchemaLevel, chart_json_schema_with, validate_chart_json};
+
+    let full = chart_json_schema_with("venn", SchemaLevel::Full).unwrap();
+    let sw_schema = &full["properties"]["stroke_width"];
+    assert_eq!(sw_schema["type"], "number");
+    assert_eq!(sw_schema["minimum"], 0);
+    assert!(sw_schema.get("exclusiveMinimum").is_none());
+
+    let valid_zero = serde_json::json!({
+        "data": [
+            {"sets": ["A"], "value": 10},
+            {"sets": ["B"], "value": 10},
+            {"sets": ["A", "B"], "value": 3}
+        ],
+        "stroke_width": 0
+    });
+    assert!(
+        validate_chart_json("venn", &valid_zero).unwrap().is_empty(),
+        "venn.stroke_width = 0 should be accepted"
+    );
+    let svg = charts_rs::render_chart_from_value("venn", &valid_zero).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+
+    let invalid_neg = serde_json::json!({
+        "data": [{"sets": ["A"], "value": 10}],
+        "stroke_width": -0.5
+    });
+    let issues = validate_chart_json("venn", &invalid_neg).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].path, "stroke_width");
+    assert_eq!(issues[0].code, "out_of_range");
 }

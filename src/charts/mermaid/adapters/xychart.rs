@@ -17,6 +17,7 @@ use super::super::super::bar_chart::BarChart;
 use super::super::super::common::{AxisType, Series, SeriesCategory};
 use super::super::super::error::{Error, Result};
 use super::super::super::horizontal_bar_chart::HorizontalBarChart;
+use super::super::super::limits::charge_nodes_diagram;
 use super::super::MermaidChart;
 use super::super::preprocess::SourceLine;
 use super::apply_base_options;
@@ -189,6 +190,12 @@ pub(crate) fn render(
             bar_count += 1;
             let (name, after) = parse_optional_quoted_title(rest);
             let data = parse_number_array(after, sl.line_no)?;
+            charge_nodes_diagram(
+                "mermaid",
+                Some(sl.line_no),
+                data.len(),
+                "Mermaid xychart point",
+            )?;
             series_list.push(Series {
                 name: name
                     .filter(|s| !s.is_empty())
@@ -205,6 +212,12 @@ pub(crate) fn render(
             line_count += 1;
             let (name, after) = parse_optional_quoted_title(rest);
             let data = parse_number_array(after, sl.line_no)?;
+            charge_nodes_diagram(
+                "mermaid",
+                Some(sl.line_no),
+                data.len(),
+                "Mermaid xychart point",
+            )?;
             series_list.push(Series {
                 name: name
                     .filter(|s| !s.is_empty())
@@ -259,7 +272,11 @@ pub(crate) fn render(
     }
 
     if horizontal {
-        let mut hbar = HorizontalBarChart::new_with_theme(series_list, x_categories, theme_name);
+        let mut hbar = HorizontalBarChart::new_with_resolved_theme(
+            series_list,
+            x_categories,
+            chart.base_theme(theme_name),
+        );
         // Mermaid xychart does not render a legend for anonymous `bar`/`line` series by default.
         hbar.legend.show = Some(show_legend.unwrap_or(false));
         if let Some(xt) = x_title {
@@ -287,7 +304,8 @@ pub(crate) fn render(
         return Ok((hbar.svg()?, w, h));
     }
 
-    let mut bar = BarChart::new_with_theme(series_list, x_categories, theme_name);
+    let mut bar =
+        BarChart::new_with_resolved_theme(series_list, x_categories, chart.base_theme(theme_name));
     // Mermaid xychart does not render a legend for anonymous `bar`/`line` series by default.
     bar.legend.show = Some(show_legend.unwrap_or(false));
     if numeric_x

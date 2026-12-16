@@ -186,8 +186,22 @@ impl HistogramChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -215,6 +229,7 @@ impl HistogramChart {
             }
         }
         let bins = self.bins(min, max, largest);
+        super::limits::charge_nodes(bins.count)?;
 
         // The height of every bar: a count, or the share of the sample.
         let heights: Vec<Vec<f32>> = samples
@@ -319,6 +334,7 @@ impl HistogramChart {
         // Running totals of each stack, to put the next series on top.
         let mut stack_base: Vec<Vec<f32>> = vec![vec![0.0; bins.count]; stack_keys.len()];
         let mut series_labels_list = vec![];
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
         for (series_index, (series, counts)) in
             self.series_list.iter().zip(heights.iter()).enumerate()
         {
@@ -343,8 +359,10 @@ impl HistogramChart {
                 let bin_width = scale.px(bins.edge(i + 1)) - bin_left;
                 // Narrow bins give up their gap before their bar.
                 let gap = self.bar_gap.unwrap_or(1.0).clamp(0.0, bin_width / 4.0);
-                let top = y_axis_values.get_offset_height(base + value, max_height);
-                let bottom = y_axis_values.get_offset_height(base, max_height);
+                let y_end = y_axis_values.get_offset_height(base + value, max_height);
+                let y_base = y_axis_values.get_offset_height(base, max_height);
+                let top = y_end.min(y_base);
+                let height = (y_base - y_end).abs();
 
                 let tooltip_text = self.tooltip.show.then(|| {
                     format!(
@@ -359,22 +377,22 @@ impl HistogramChart {
                 if self.animation.is_some() {
                     classes.push("bar-anim");
                 }
-                if tooltip_text.is_some() {
+                if show_css_tip && tooltip_text.is_some() {
                     classes.push("ct-trigger");
                 }
                 let left = bin_left + gap / 2.0;
-                let width = bin_width - gap;
+                let width = (bin_width - gap).max(0.0);
+                if width <= 0.0 || height <= 0.0 {
+                    continue;
+                }
                 plot.rect(Rect {
                     fill: Some(color.into()),
                     left,
                     top,
                     width,
-                    height: bottom - top,
+                    height,
                     class: (!classes.is_empty()).then(|| classes.join(" ")),
-                    style: self
-                        .animation
-                        .as_ref()
-                        .map(|a| format!("animation-delay:{}ms", i as u32 * a.delay)),
+                    style: self.animation.as_ref().map(|a| a.delay_style(i)),
                     title: tooltip_text.clone(),
                     dataset: vec![
                         ("series".to_string(), series.name.clone()),
@@ -384,7 +402,7 @@ impl HistogramChart {
                     ],
                     ..Default::default()
                 });
-                if let Some(text) = tooltip_text {
+                if show_css_tip && let Some(text) = tooltip_text {
                     plot.text_unmeasured(Text {
                         text,
                         class: Some("ct-tip".to_string()),
@@ -417,12 +435,16 @@ impl HistogramChart {
             css.push_str(&format!(
                 "@keyframes bar-grow{{from{{transform:scaleY(0)}}to{{transform:scaleY(1)}}}} \
                  .bar-anim{{transform-box:fill-box;transform-origin:center bottom;\
-                 animation:bar-grow {}ms {} both}} ",
+                 animation:bar-grow {}ms {} both}} {}",
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {

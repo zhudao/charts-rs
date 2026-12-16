@@ -14,8 +14,10 @@
 
 use super::super::color::Color;
 use super::super::component::{RawPath, Rect, Text};
+use super::super::diagram::{close_diagram_group, finish_diagram_svg, open_diagram_group};
 use super::super::error::{Error, Result};
 use super::super::font::text_ellipsis;
+use super::super::limits::{charge_nodes_diagram, check_nesting_diagram};
 use super::super::timeline_chart::wrap_text;
 use super::super::util::format_float;
 use super::MermaidChart;
@@ -220,6 +222,7 @@ fn parse_kanban(lines: &[SourceLine]) -> Result<Vec<KanbanColumn>> {
         let col_ind = *column_indent.get_or_insert(sl.indent);
         let (label, meta) = parse_item(trimmed, sl.line_no)?;
         if sl.indent <= col_ind {
+            charge_nodes_diagram("mermaid", Some(sl.line_no), 1, "Mermaid kanban item")?;
             columns.push(KanbanColumn {
                 title: label,
                 cards: Vec::new(),
@@ -231,6 +234,8 @@ fn parse_kanban(lines: &[SourceLine]) -> Result<Vec<KanbanColumn>> {
                 (None, None, None)
             };
             if let Some(col) = columns.last_mut() {
+                check_nesting_diagram("mermaid", Some(sl.line_no), 1, "Mermaid kanban card")?;
+                charge_nodes_diagram("mermaid", Some(sl.line_no), 1, "Mermaid kanban item")?;
                 col.cards.push(KanbanCard {
                     label,
                     ticket,
@@ -311,7 +316,7 @@ pub(crate) fn render(
     let content_h = chart.base.margin.top + header_h + max_col_h + chart.base.margin.bottom;
 
     let (mut canvas, out_w, out_h) = super::create_scaled_canvas(chart, content_w, content_h);
-    if !palette.bg.is_transparent() {
+    if !palette.bg.is_transparent() || super::super::adaptive::in_dual_pass_mode() {
         canvas.rect(Rect {
             fill: Some(palette.bg.into()),
             left: 0.0,
@@ -334,6 +339,7 @@ pub(crate) fn render(
     for (i, (col, cards)) in columns.iter().zip(col_layouts.iter()).enumerate() {
         let x = i as f32 * (COL_W + COL_GAP);
         let col_bg = palette.subgraph_fill(0);
+        let col_group = open_diagram_group(&mut cc, &chart.base, Some(i), Some(&col.title));
         cc.rect(Rect {
             left: x,
             top: 0.0,
@@ -365,6 +371,7 @@ pub(crate) fn render(
             dominant_baseline: Some("central".to_string()),
             ..Default::default()
         });
+        close_diagram_group(&mut cc, col_group);
 
         let mut y = COL_HEADER_H + COL_PAD;
         let card_x = x + COL_PAD;
@@ -372,7 +379,24 @@ pub(crate) fn render(
         let text_x = card_x + PRIORITY_W + CARD_PAD_X;
         let assigned_x = x + COL_W - COL_PAD - CARD_PAD_X;
 
-        for cl in cards {
+        for (card_idx, cl) in cards.iter().enumerate() {
+            let mut card_tip = cl.card.label.clone();
+            if let Some(ref ticket) = cl.card.ticket {
+                card_tip.push_str(" [");
+                card_tip.push_str(ticket);
+                card_tip.push(']');
+            }
+            if let Some(ref assigned) = cl.card.assigned {
+                card_tip.push_str(" (@");
+                card_tip.push_str(assigned);
+                card_tip.push(')');
+            }
+            let card_group = open_diagram_group(
+                &mut cc,
+                &chart.base,
+                Some(i + 1 + card_idx),
+                Some(&card_tip),
+            );
             cc.rect(Rect {
                 left: card_x,
                 top: y,
@@ -468,10 +492,11 @@ pub(crate) fn render(
                 });
             }
 
+            close_diagram_group(&mut cc, card_group);
             y += cl.height + CARD_GAP;
         }
     }
 
-    let svg = canvas.svg()?;
+    let svg = finish_diagram_svg(&chart.base, &canvas)?;
     Ok((svg, out_w, out_h))
 }

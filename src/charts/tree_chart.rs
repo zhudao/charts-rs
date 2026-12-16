@@ -308,7 +308,13 @@ impl TreeChart {
             .base
             .fill_option(json, &mut c.y_axis_configs, super::schema::TREE_FIELDS)?;
         if let Some(arr) = value.get("series_data").and_then(|v| v.as_array()) {
-            c.series_data = arr.iter().filter_map(parse_node).collect();
+            let mut series_data = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(node) = parse_node(item)? {
+                    series_data.push(node);
+                }
+            }
+            c.series_data = series_data;
         }
         if let Some(s) = get_string_from_value(&value, "orient") {
             c.orient = Some(s);
@@ -327,12 +333,27 @@ impl TreeChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
     pub fn canvas(&self) -> canvas::Result<canvas::Canvas> {
+        super::sunburst_chart::validate_tree_limits(&self.series_data)?;
         let mut c = self.new_canvas();
 
         let axis_top = self.render_header(&mut c);
@@ -511,6 +532,8 @@ impl TreeChart {
         // The side the tree grows to.
         let side = if flip { -1.0 } else { 1.0 };
 
+        let anim_class = self.animation.as_ref().map(|_| "tree-anim".to_string());
+
         // ── Links (parent → child), drawn under the nodes ─────────────────────
         for (i, n) in nodes.iter().enumerate() {
             let Some(p) = n.parent else { continue };
@@ -553,6 +576,12 @@ impl TreeChart {
                 color: Some(self.grid.stroke_color),
                 stroke_width: self.series.stroke_width.max(1.0),
                 points,
+                class: anim_class.clone(),
+                style: self
+                    .animation
+                    .as_ref()
+                    .map(|a| a.delay_style(nodes[p].depth)),
+                ..Default::default()
             });
         }
 
@@ -566,6 +595,12 @@ impl TreeChart {
                     n.label.clone()
                 }
             });
+            let node_class = match (self.animation.is_some(), tooltip_text.is_some()) {
+                (true, true) => Some("tree-anim ct-trigger".to_string()),
+                (true, false) => Some("tree-anim".to_string()),
+                (false, true) => Some("ct-trigger".to_string()),
+                (false, false) => None,
+            };
             content.circle(Circle {
                 fill: Some(n.color),
                 stroke_color: Some(self.background_color),
@@ -575,7 +610,8 @@ impl TreeChart {
                 cy: y,
                 r,
                 title: tooltip_text.clone(),
-                class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                class: node_class,
+                style: self.animation.as_ref().map(|a| a.delay_style(n.depth)),
                 dataset: vec![
                     ("name".to_string(), n.label.clone()),
                     ("value".to_string(), format_float(n.value)),
@@ -787,6 +823,7 @@ impl TreeChart {
                 continue;
             }
             let (x, y) = positions[i];
+            let label_style = self.animation.as_ref().map(|a| a.delay_style(n.depth));
             if radial {
                 // The node in the very middle: its name above it.
                 if polar[i].1 <= 0.0 {
@@ -803,6 +840,8 @@ impl TreeChart {
                         y: Some(y - gap - font_size * 0.5),
                         text_anchor: Some("middle".to_string()),
                         dominant_baseline: Some("central".to_string()),
+                        class: anim_class.clone(),
+                        style: label_style,
                         ..Default::default()
                     });
                     continue;
@@ -826,6 +865,8 @@ impl TreeChart {
                     )),
                     text_anchor: Some(name.anchor.to_string()),
                     dominant_baseline: Some("central".to_string()),
+                    class: anim_class.clone(),
+                    style: label_style,
                     ..Default::default()
                 });
                 continue;
@@ -853,14 +894,31 @@ impl TreeChart {
                 y: Some(ty),
                 text_anchor: Some(anchor.to_string()),
                 dominant_baseline: Some("central".to_string()),
+                class: anim_class.clone(),
+                style: label_style,
                 ..Default::default()
             });
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes tree-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .tree-anim{{animation:tree-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

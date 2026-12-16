@@ -331,7 +331,7 @@ fn cli_overrides_config_precedence_and_default_theme() {
 fn cli_check_mode_reports_errors_and_respects_quiet() {
     let dir = tmp("check");
     let good = write_file(&dir.0, "good.mmd", "flowchart LR\n  A --> B\n");
-    let bad = write_file(&dir.0, "bad.mmd", "\n\njourney\n  title Trip\n");
+    let bad = write_file(&dir.0, "bad.mmd", "\n\nzenuml\n  A->B: hi\n");
     let bad_json = write_file(&dir.0, "bad.json", r#"{"type":"bar","widht":600}"#);
 
     let ok_res = bin()
@@ -527,7 +527,7 @@ fn cli_markdown_artefacts_png_inline_and_stdout() {
 fn cli_markdown_bad_doc_and_check_mode() {
     let dir = tmp("md_err");
     let good = write_file(&dir.0, "doc.md", &md_doc("flowchart LR\n  A --> B"));
-    let bad = write_file(&dir.0, "bad.md", &md_doc("journey\n  title Trip"));
+    let bad = write_file(&dir.0, "bad.md", &md_doc("zenuml\n  A->B: hi"));
     let bad_out = dir.0.join("bad_out.md");
 
     let render_bad = bin()
@@ -1507,4 +1507,319 @@ fn cli_d2_files_check_and_markdown() {
     let md_svg = String::from_utf8_lossy(&md_out.stdout);
     assert_eq!(md_svg.matches("<svg").count(), 1);
     assert!(md_svg.contains('x') && md_svg.contains('y'));
+}
+
+#[test]
+fn cli_lists_types_themes_and_single_chart_appearance_flags() {
+    let types_out = bin().arg("--list-types").output().unwrap();
+    assert!(types_out.status.success());
+    let types_stdout = String::from_utf8_lossy(&types_out.stdout);
+    let type_lines: Vec<&str> = types_stdout.lines().collect();
+    assert!(type_lines.contains(&"bar"));
+    assert!(type_lines.contains(&"venn"));
+    assert!(type_lines.contains(&"multi"));
+    assert!(type_lines.contains(&"mermaid"));
+    assert_eq!(type_lines.contains(&"d2"), cfg!(feature = "d2"));
+
+    let themes_out = bin().arg("--list-themes").output().unwrap();
+    assert!(themes_out.status.success());
+    let themes_stdout = String::from_utf8_lossy(&themes_out.stdout);
+    let theme_lines: Vec<&str> = themes_stdout.lines().collect();
+    for theme in ["light", "dark", "grafana", "ant", "walden"] {
+        assert!(theme_lines.contains(&theme), "missing theme {theme}");
+    }
+
+    let dir = tmp("appearance");
+    let input = write_file(&dir.0, "bar.json", &bar_json(true));
+    let font_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/Roboto.ttf");
+
+    let svg_out = bin()
+        .args([
+            "-i",
+            input.to_str().unwrap(),
+            "-t",
+            "dark",
+            "-w",
+            "320",
+            "-H",
+            "180",
+            "-b",
+            "transparent",
+            "--font",
+            font_path.to_str().unwrap(),
+            "--font-family",
+            "Roboto",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        svg_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&svg_out.stderr)
+    );
+    let svg = String::from_utf8_lossy(&svg_out.stdout);
+    assert!(svg.contains("width=\"320\""), "{svg}");
+    assert!(svg.contains("height=\"180\""), "{svg}");
+    assert!(svg.contains("font-family=\"Roboto\""), "{svg}");
+    assert!(
+        !svg.contains("<rect x=\"0\" y=\"0\" width=\"320\" height=\"180\""),
+        "transparent background should omit full-canvas background rect: {svg}"
+    );
+
+    let rgb_out = bin()
+        .args([
+            "-i",
+            input.to_str().unwrap(),
+            "-b",
+            "rgb(10, 20, 30)",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(rgb_out.status.success());
+    assert!(String::from_utf8_lossy(&rgb_out.stdout).contains("#0A141E"));
+
+    let avif_file = dir.0.join("out.bin");
+    let avif_out = bin()
+        .args([
+            "-i",
+            input.to_str().unwrap(),
+            "-w",
+            "160",
+            "-H",
+            "100",
+            "-e",
+            "avif",
+            "-o",
+            avif_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        avif_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&avif_out.stderr)
+    );
+    let avif_bytes = fs::read(&avif_file).unwrap();
+    assert!(avif_bytes.len() > 16);
+    assert_eq!(&avif_bytes[4..8], b"ftyp");
+    assert_eq!(&avif_bytes[8..12], b"avif");
+
+    // Inline Markdown with `charts-rs` and `chart` fenced JSON blocks.
+    let md_json = format!(
+        "# Doc\n\n```charts-rs\n{}\n```\n\n```chart\n{}\n```\n",
+        bar_json(true),
+        bar_json(true)
+    );
+    let md_file = write_file(&dir.0, "json_blocks.md", &md_json);
+    let md_res = bin()
+        .args(["-i", md_file.to_str().unwrap(), "--inline", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        md_res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&md_res.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&md_res.stdout)
+            .matches("<svg")
+            .count(),
+        2
+    );
+}
+
+#[cfg(feature = "wavedrom")]
+#[test]
+fn cli_wavedrom_file_extension_auto_detected() {
+    let dir = tmp("wavedrom_ext");
+    let wf = write_file(
+        &dir.0,
+        "bus.wavedrom",
+        "{ signal: [{ name: 'clk', wave: 'p...' }, { name: 'req', wave: '0.10' }] }\n",
+    );
+    let out = bin()
+        .args(["-i", wf.to_str().unwrap(), "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let svg = String::from_utf8_lossy(&out.stdout);
+    assert!(svg.starts_with("<svg") && svg.contains("clk") && svg.contains("req"));
+
+    let chk = bin()
+        .args(["--check", wf.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+}
+
+#[cfg(feature = "sources")]
+#[test]
+fn cli_all_ten_source_formats_transpile_check_and_render() {
+    let formats = charts_rs::list_source_formats();
+    assert_eq!(formats.len(), 10);
+    for info in formats {
+        let can_render = (cfg!(feature = "mermaid")
+            && info.target_language == charts_rs::DiagramLanguage::Mermaid)
+            || (cfg!(feature = "dot") && info.target_language == charts_rs::DiagramLanguage::Dot);
+        if !can_render {
+            continue;
+        }
+        let check = run_with_stdin(
+            &["--check", "--source-format", info.slug, "-"],
+            Some(info.minimal_example),
+        );
+        assert!(
+            check.status.success(),
+            "--check failed for {}: {}",
+            info.slug,
+            String::from_utf8_lossy(&check.stderr)
+        );
+
+        let rendered = run_with_stdin(
+            &["-i", "-", "--source-format", info.slug, "-o", "-"],
+            Some(info.minimal_example),
+        );
+        assert!(
+            rendered.status.success(),
+            "render failed for {}: {}",
+            info.slug,
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let svg = String::from_utf8_lossy(&rendered.stdout);
+        assert!(
+            svg.starts_with("<svg") && !svg.contains("NaN") && !svg.contains("inf"),
+            "invalid SVG for {}",
+            info.slug
+        );
+    }
+}
+
+#[test]
+fn cli_pdf_export_and_feature_gate() {
+    let dir = tmp("pdf_cli");
+    let json_path = write_file(&dir.0, "bar.json", &bar_json(true));
+    let pdf_out = dir.0.join("chart.pdf");
+    let md_path = write_file(
+        &dir.0,
+        "doc.md",
+        "# PDF Export\n\n```mermaid\nflowchart LR\n  A --> B\n```\n",
+    );
+    let md_out = dir.0.join("out").join("doc.md");
+
+    let help = bin().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert_eq!(help_text.contains("pdf"), cfg!(feature = "pdf"));
+
+    if cfg!(feature = "pdf") {
+        let out = bin()
+            .args([
+                "-i",
+                json_path.to_str().unwrap(),
+                "-o",
+                pdf_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = fs::read(&pdf_out).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1."));
+        assert!(String::from_utf8_lossy(&bytes).contains("/MediaBox[0 0 600 400]"));
+
+        let stdout_pdf = bin()
+            .args([
+                "-i",
+                json_path.to_str().unwrap(),
+                "-e",
+                "pdf",
+                "-s",
+                "0.75",
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            stdout_pdf.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stdout_pdf.stderr)
+        );
+        assert!(stdout_pdf.stdout.starts_with(b"%PDF-1."));
+        assert!(
+            String::from_utf8_lossy(&stdout_pdf.stdout).contains("/MediaBox[0 0 450 300]"),
+            "expected scaled 450x300 MediaBox"
+        );
+
+        let md_res = bin()
+            .args([
+                "-i",
+                md_path.to_str().unwrap(),
+                "-o",
+                md_out.to_str().unwrap(),
+                "-e",
+                "pdf",
+                "-a",
+                "assets",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            md_res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&md_res.stderr)
+        );
+        let rewritten = fs::read_to_string(&md_out).unwrap();
+        assert!(rewritten.contains("assets/mermaid-"));
+        assert!(rewritten.contains(".pdf)"));
+        let asset_pdfs: Vec<_> = fs::read_dir(dir.0.join("out").join("assets"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(asset_pdfs.len(), 1);
+        assert_eq!(
+            asset_pdfs[0].extension().and_then(|e| e.to_str()),
+            Some("pdf")
+        );
+        assert!(fs::read(&asset_pdfs[0]).unwrap().starts_with(b"%PDF-1."));
+    } else {
+        for args in [
+            vec![
+                "-i",
+                json_path.to_str().unwrap(),
+                "-o",
+                pdf_out.to_str().unwrap(),
+            ],
+            vec!["-i", json_path.to_str().unwrap(), "-e", "pdf", "-o", "-"],
+            vec![
+                "-i",
+                md_path.to_str().unwrap(),
+                "-o",
+                md_out.to_str().unwrap(),
+                "-e",
+                "pdf",
+            ],
+        ] {
+            let res = bin().args(&args).output().unwrap();
+            assert_eq!(res.status.code(), Some(2), "args={args:?}");
+            let err = String::from_utf8_lossy(&res.stderr);
+            assert!(err.contains("--features pdf"), "stderr={err}");
+        }
+        assert!(!md_out.exists());
+    }
 }

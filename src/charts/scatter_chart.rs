@@ -736,17 +736,21 @@ fn density_lines(
     y: (f64, f64),
     cells: usize,
     levels: usize,
-) -> Vec<ContourLine> {
+) -> canvas::Result<Vec<ContourLine>> {
     if samples.len() < MIN_CONTOUR_POINTS || cells < 2 || levels == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if !(x.1 > x.0 && y.1 > y.0) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let grid = super::kde::density_grid_2d(samples, x, y, cells);
+    let grid = super::kde::density_grid_2d(samples, x, y, cells)?;
+    let trace_work = (levels as u64)
+        .saturating_mul(cells as u64)
+        .saturating_mul(cells as u64);
+    super::limits::charge_constructive_work(trace_work, "scatter contour tracing")?;
     let peak = grid.iter().copied().fold(0.0_f64, f64::max);
     if peak <= 0.0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut lines = Vec::new();
     for level in 1..=levels {
@@ -759,7 +763,7 @@ fn density_lines(
             });
         }
     }
-    lines
+    Ok(lines)
 }
 
 /// A scatter chart of (x, y) point pairs.
@@ -837,11 +841,18 @@ fn render_scatter_symbol(
     color: Color,
     tip: Option<Text>,
     dataset: Vec<(String, String)>,
+    anim: Option<(&str, String)>,
 ) {
     // When a tooltip is present the symbol is the hover trigger; a hidden
     // `.ct-tip` label is drawn right after it (adjacent-sibling reveal).
     let title = tip.as_ref().map(|tip| tip.text.clone());
-    let class = title.as_ref().map(|_| "ct-trigger".to_string());
+    let class = match (anim.as_ref().map(|(c, _)| *c), title.is_some()) {
+        (Some(a), true) => Some(format!("{a} ct-trigger")),
+        (Some(a), false) => Some(a.to_string()),
+        (None, true) => Some("ct-trigger".to_string()),
+        (None, false) => None,
+    };
+    let style = anim.map(|(_, s)| s);
     match symbol {
         Symbol::Circle(_, fill_override) => {
             canvas.circle(Circle {
@@ -852,6 +863,7 @@ fn render_scatter_symbol(
                 title: title.clone(),
                 dataset: dataset.clone(),
                 class,
+                style,
                 ..Default::default()
             });
         }
@@ -865,6 +877,7 @@ fn render_scatter_symbol(
                 title: title.clone(),
                 dataset: dataset.clone(),
                 class,
+                style,
                 ..Default::default()
             });
         }
@@ -879,6 +892,7 @@ fn render_scatter_symbol(
                 title: title.clone(),
                 dataset: dataset.clone(),
                 class,
+                style,
                 ..Default::default()
             });
         }
@@ -894,6 +908,7 @@ fn render_scatter_symbol(
                 title: title.clone(),
                 dataset: dataset.clone(),
                 class,
+                style,
                 ..Default::default()
             });
         }
@@ -986,9 +1001,9 @@ impl ScatterChart {
             s.contour = Some(density);
         }
         s.fill_default();
-        let theme = get_string_from_value(&value, "theme").unwrap_or_default();
         if let Some(x_axis_config) = value.get("x_axis_config") {
-            s.x_axis_config = get_y_axis_config_from_value(get_theme(&theme), x_axis_config);
+            let theme = super::theme::resolve_option_theme(&value)?;
+            s.x_axis_config = get_y_axis_config_from_value(theme, x_axis_config);
         }
         Ok(s)
     }
@@ -1014,10 +1029,10 @@ impl ScatterChart {
             self.x_axis_config.title = None;
         }
         self.x_axis.boundary_gap = Some(false);
-        if self.bubble_min_size <= 0.0 {
+        if !self.bubble_min_size.is_finite() || self.bubble_min_size <= 0.0 {
             self.bubble_min_size = 4.0;
         }
-        if self.bubble_max_size < self.bubble_min_size {
+        if !self.bubble_max_size.is_finite() || self.bubble_max_size < self.bubble_min_size {
             self.bubble_max_size = self.bubble_min_size.max(30.0);
         }
         if self.regression_order == 0 {
@@ -1122,6 +1137,9 @@ impl ScatterChart {
                     .show
                     .then(|| format!("{}: {from_text} – {to_text}: {count}", series.name));
                 let mut classes = vec!["ct-marginal"];
+                if self.animation.is_some() {
+                    classes.push("scatter-anim");
+                }
                 if tooltip_text.is_some() {
                     classes.push("ct-trigger");
                 }
@@ -1132,6 +1150,7 @@ impl ScatterChart {
                     width,
                     height,
                     class: Some(classes.join(" ")),
+                    style: self.animation.as_ref().map(|a| a.delay_style(i)),
                     title: tooltip_text.clone(),
                     dataset: vec![
                         ("series".to_string(), series.name.clone()),
@@ -1170,12 +1189,12 @@ impl ScatterChart {
         y_axis: &AxisValues,
         width: f32,
         height: f32,
-    ) {
+    ) -> canvas::Result<()> {
         let Some(contour) = &self.contour else {
-            return;
+            return Ok(());
         };
         let (Some(x_span), Some(y_span)) = (scale_span(x_axis), scale_span(y_axis)) else {
-            return;
+            return Ok(());
         };
         let (levels, cells) = contour.resolved();
         // (series position, series, points on the axes)
@@ -1190,14 +1209,14 @@ impl ScatterChart {
             })
             .collect();
         if prepared.is_empty() {
-            return;
+            return Ok(());
         }
         // Several series share the plot, so each is drawn lighter.
         let alpha = if prepared.len() > 1 { 140 } else { 210 };
         for (index, series, samples) in prepared {
             let series_idx = series.index.unwrap_or(index);
             let color = get_color(&self.series.colors, series_idx).with_alpha(alpha);
-            for line in density_lines(&samples, x_span, y_span, cells, levels) {
+            for line in density_lines(&samples, x_span, y_span, cells, levels)? {
                 let points = line
                     .points
                     .iter()
@@ -1207,17 +1226,24 @@ impl ScatterChart {
                         (px, py).into()
                     })
                     .collect();
+                let contour_class = if self.animation.is_some() {
+                    format!("ct-contour l{} scatter-anim", line.level)
+                } else {
+                    format!("ct-contour l{}", line.level)
+                };
                 canvas.straight_line(StraightLine {
                     color: Some(color),
                     points,
                     stroke_width: CONTOUR_STROKE,
                     symbol: None,
                     close: line.closed,
-                    class: Some(format!("ct-contour l{}", line.level)),
+                    class: Some(contour_class),
+                    style: self.animation.as_ref().map(|a| a.delay_style(index)),
                     ..Default::default()
                 });
             }
         }
+        Ok(())
     }
     /// Returns `true` if segment `a..b` intersects the axis-aligned box `[x0, x1] x [y0, y1]`.
     fn segment_intersects_box(a: Point, b: Point, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
@@ -1264,8 +1290,44 @@ impl ScatterChart {
         ScatterChart::new_with_theme(series_list, &get_default_theme_name())
     }
     /// Converts scatter chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        let light_y_stroke = if light.y_axis.stroke_color.is_zero() {
+            light.x_axis.stroke_color
+        } else {
+            light.y_axis.stroke_color
+        };
+        let dark_y_stroke = if dark.y_axis.stroke_color.is_zero() {
+            dark.x_axis.stroke_color
+        } else {
+            dark.y_axis.stroke_color
+        };
+        if light.y_axis.stroke_color.is_zero()
+            && let Some(y0) = dc.y_axis_configs.first_mut()
+            && y0.stroke_color == light.x_axis.stroke_color
+        {
+            y0.stroke_color = dark_y_stroke;
+        }
+        if dc.x_axis_config.font.color == light.y_axis.font.color {
+            dc.x_axis_config.font.color = dark.y_axis.font.color;
+        }
+        if dc.x_axis_config.stroke_color == light_y_stroke {
+            dc.x_axis_config.stroke_color = dark_y_stroke;
+        }
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -1306,8 +1368,9 @@ impl ScatterChart {
         }
         // A bubble's area follows its size, so the radius follows the root.
         let bubble_radius = |size: f32| -> f32 {
-            if size_max > size_min {
-                let ratio = ((size - size_min) / (size_max - size_min)).clamp(0.0, 1.0);
+            let span = f64::from(size_max) - f64::from(size_min);
+            if span.is_finite() && span > 0.0 && size.is_finite() {
+                let ratio = ((f64::from(size) - f64::from(size_min)) / span).clamp(0.0, 1.0) as f32;
                 self.bubble_min_size + (self.bubble_max_size - self.bubble_min_size) * ratio.sqrt()
             } else {
                 (self.bubble_min_size + self.bubble_max_size) / 2.0
@@ -1341,8 +1404,11 @@ impl ScatterChart {
         // Further in, where the plot is to line up with others: the plot
         // without the histogram to the right of it, which stays against it.
         let (y_axis_width, right) = self.fit_plot(&c, y_axis_width, marginal_size);
-        let axis_height = c.height() - x_axis_height - axis_top - marginal_size;
-        let axis_width = c.width() - y_axis_width - right;
+        let axis_height = (c.height() - x_axis_height - axis_top - marginal_size).max(0.0);
+        let axis_width = (c.width() - y_axis_width - right).max(0.0);
+        if axis_width <= 0.0 || axis_height <= 0.0 {
+            return Ok(c);
+        }
         self.render_axis_titles(
             &titles,
             &self.y_axis_configs,
@@ -1464,19 +1530,21 @@ impl ScatterChart {
             &y_axis_values,
             content_width,
             content_height,
-        );
+        )?;
         let default_symbol_size = 10.0_f32;
         // Where the formulas of the fitted curves are written.
         let mut formula_boxes = LabelBoxes::new(true);
         let mut all_curve_runs: Vec<Vec<Point>> = Vec::new();
-        let mut pending_formulas: Vec<(Point, String)> = Vec::new();
+        let mut pending_formulas: Vec<(usize, Point, String)> = Vec::new();
         for (index, series) in self.series_list.iter().enumerate() {
             let series_idx = series.index.unwrap_or(index);
             let mut color = get_color(&self.series.colors, series_idx);
-            let size = *self
+            let size = self
                 .series_symbol_sizes
                 .get(series_idx)
-                .unwrap_or(&default_symbol_size);
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(default_symbol_size);
             color = color.with_alpha(210);
 
             // Resolve which symbol to use for this series.
@@ -1544,10 +1612,11 @@ impl ScatterChart {
                 let fit = Fit::new(kind, self.regression_order, &pairs)?;
                 (from < to).then_some((fit, from, to))
             });
-            for (x_value, y_value, bubble_size, error) in points {
+            for (pt_idx, (x_value, y_value, bubble_size, error)) in points.into_iter().enumerate() {
                 let cx = content_width - x_axis_values.get_offset_height(x_value, content_width);
                 let cy = y_axis_values.get_offset_height(y_value, content_height);
                 let radius = bubble_size.map(bubble_radius).unwrap_or(size);
+                let step = index + pt_idx;
                 // The error bar of the point, under its symbol.
                 if let Some((lower, upper)) = error {
                     let ends = (
@@ -1558,7 +1627,17 @@ impl ScatterChart {
                         color,
                         SeriesBand::error_bar_width(series.error_bar.as_ref()),
                     );
+                    if let Some(ref anim) = self.animation {
+                        content_canvas.push_group_open(
+                            Some("scatter-anim".to_string()),
+                            Some(anim.delay_style(step)),
+                            None,
+                        );
+                    }
                     render_error_bar(&mut content_canvas, cx, ends, 4.0, stroke);
+                    if self.animation.is_some() {
+                        content_canvas.push_group_close();
+                    }
                 }
                 // Written as the tooltips of the other charts are: in the
                 // font of the chart, as large as the labels and in their
@@ -1606,6 +1685,9 @@ impl ScatterChart {
                     color,
                     tip,
                     dataset,
+                    self.animation
+                        .as_ref()
+                        .map(|a| ("scatter-anim", a.delay_style(step))),
                 );
             }
 
@@ -1652,6 +1734,12 @@ impl ScatterChart {
             }
             let line_color = get_color(&self.series.colors, series_idx);
             let mut end = None;
+            let reg_class = if self.animation.is_some() {
+                "ct-regression scatter-anim"
+            } else {
+                "ct-regression"
+            };
+            let reg_style = self.animation.as_ref().map(|a| a.delay_style(index));
             for run in runs.into_iter().filter(|run| run.len() > 1) {
                 end = run.last().copied();
                 all_curve_runs.push(run.clone());
@@ -1660,20 +1748,21 @@ impl ScatterChart {
                     points: run,
                     stroke_width: self.series.stroke_width,
                     symbol: None,
-                    class: Some("ct-regression".to_string()),
+                    class: Some(reg_class.to_string()),
+                    style: reg_style.clone(),
                     ..Default::default()
                 });
             }
             if self.regression_label_show
                 && let Some(end) = end
             {
-                pending_formulas.push((end, fit.formula()));
+                pending_formulas.push((index, end, fit.formula()));
             }
         }
 
         // Place regression formulas after all curves are collected so labels
         // avoid intersecting any curve in addition to each other.
-        for (end, text) in pending_formulas {
+        for (series_pos, end, text) in pending_formulas {
             let font_size = self.series.label.font.size;
             let width = measure_text_width_family(&self.font_family, font_size, &text)
                 .map(|b| b.width())
@@ -1721,6 +1810,8 @@ impl ScatterChart {
                     font_weight: self.series.label.font.weight.clone(),
                     x: Some(left),
                     y: Some(baseline),
+                    class: self.animation.as_ref().map(|_| "scatter-anim".to_string()),
+                    style: self.animation.as_ref().map(|a| a.delay_style(series_pos)),
                     ..Default::default()
                 });
             }
@@ -1760,10 +1851,25 @@ impl ScatterChart {
             }
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes scatter-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .scatter-anim{{animation:scatter-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }
@@ -2077,7 +2183,7 @@ mod tests {
                 (0.12 * (t * 1.3).sin(), 0.12 * (t * 0.7).cos())
             })
             .collect();
-        let lines = super::density_lines(&samples, (-8.0, 8.0), (-8.0, 8.0), 32, 4);
+        let lines = super::density_lines(&samples, (-8.0, 8.0), (-8.0, 8.0), 32, 4).unwrap();
         let outer: Vec<_> = lines
             .iter()
             .filter(|line| line.level == 1 && line.closed)
@@ -2108,7 +2214,7 @@ mod tests {
             samples.push((-6.0 + 0.05 * t.sin(), 0.05 * t.cos()));
             samples.push((6.0 + 0.05 * t.sin(), 0.05 * t.cos()));
         }
-        let lines = super::density_lines(&samples, (-12.0, 12.0), (-8.0, 8.0), 48, 4);
+        let lines = super::density_lines(&samples, (-12.0, 12.0), (-8.0, 8.0), 48, 4).unwrap();
         let high: Vec<_> = lines
             .iter()
             .filter(|line| line.level == 4 && line.closed)
@@ -2124,7 +2230,7 @@ mod tests {
         // A short row in the middle of the axes: the contour stays off the
         // boundary, where it would be an open line.
         let samples: Vec<(f64, f64)> = (0..16).map(|i| (i as f64 * 0.2 - 1.5, 0.0)).collect();
-        let lines = super::density_lines(&samples, (-8.0, 8.0), (-8.0, 8.0), 16, 4);
+        let lines = super::density_lines(&samples, (-8.0, 8.0), (-8.0, 8.0), 16, 4).unwrap();
         assert!(!lines.is_empty());
         for line in &lines {
             assert!(

@@ -15,6 +15,9 @@
 use std::collections::HashMap;
 
 use super::super::super::error::{Error, Result};
+use super::super::super::limits::{
+    charge_edges_diagram, charge_nodes_diagram, check_nesting_diagram, without_structural_charge,
+};
 use super::super::super::sunburst_chart::SunburstData;
 use super::super::super::treemap_chart::TreemapChart;
 use super::super::MermaidChart;
@@ -186,10 +189,13 @@ fn parse_treemap(lines: &[SourceLine]) -> Result<ParsedTreemap> {
                     ),
                 });
             }
+            check_nesting_diagram("mermaid", Some(sl.line_no), stack.len(), "Mermaid treemap")?;
+            charge_edges_diagram("mermaid", Some(sl.line_no), 1, "Mermaid treemap link")?;
             nodes[parent_idx].children.push(idx);
         } else {
             roots.push(idx);
         }
+        charge_nodes_diagram("mermaid", Some(sl.line_no), 1, "Mermaid treemap node")?;
         stack.push((sl.indent, idx));
 
         nodes.push(TreemapNode {
@@ -280,7 +286,7 @@ pub(crate) fn render(
         });
     }
 
-    let mut treemap = TreemapChart::new_with_theme(vec![], theme_name);
+    let mut treemap = TreemapChart::new_with_resolved_theme(vec![], chart.base_theme(theme_name));
     // If there is a single root container with multiple top-level sections, give
     // each direct child its own palette color family (unless overridden by classDef).
     let mut series_data = series_data;
@@ -305,7 +311,8 @@ pub(crate) fn render(
         480.0,
     );
     let (w, h) = (treemap.width, treemap.height);
-    Ok((treemap.svg()?, w, h))
+    let svg = without_structural_charge(|| treemap.svg())?;
+    Ok((svg, w, h))
 }
 
 #[cfg(test)]

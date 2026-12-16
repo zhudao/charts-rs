@@ -41,6 +41,7 @@ pub(crate) fn save_test_asset(path: &str, data: &[u8]) {
     }
 }
 
+mod adaptive;
 mod bar_chart;
 mod base;
 mod box_plot_chart;
@@ -73,6 +74,8 @@ mod dot;
 #[cfg(feature = "raster")]
 mod encoder;
 mod error;
+mod error_codes;
+mod fingerprint;
 mod font;
 mod funnel_chart;
 mod gantt_chart;
@@ -83,6 +86,7 @@ mod histogram_chart;
 mod horizontal_bar_chart;
 mod kde;
 pub(crate) mod layout;
+pub(crate) mod limits;
 mod line_chart;
 mod lines_chart;
 mod map_chart;
@@ -93,6 +97,8 @@ mod multi_chart;
 mod parallel_chart;
 mod params;
 mod path;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod pie_chart;
 #[cfg(feature = "plantuml")]
 mod plantuml;
@@ -116,6 +122,7 @@ mod timeline_chart;
 mod tree_chart;
 mod treemap_chart;
 mod util;
+mod venn_chart;
 mod waterfall_chart;
 #[cfg(feature = "wavedrom")]
 mod wavedrom;
@@ -130,10 +137,10 @@ pub use canvas::Canvas;
 pub use color::Color;
 pub use common::{
     Align, AnimationConfig, AxisLabelOverflow, AxisScale, AxisType, BarStyle, BoxPlotStyle,
-    EndLabelPosition, Fill, FontConfig, GridConfig, LegendConfig, LineStep, MarkArea, MarkLine,
-    MarkLineCategory, MarkPoint, MarkPointCategory, Position, Series, SeriesBand, SeriesCategory,
-    SeriesConfig, SeriesLabel, SeriesLabelConfig, SketchConfig, Symbol, TextConfig, TitleConfig,
-    TooltipConfig, XAxisConfig, YAxisConfig,
+    EndLabelPosition, Fill, FontConfig, GridConfig, IcicleOrient, LegendConfig, LineStep, MarkArea,
+    MarkLine, MarkLineCategory, MarkPoint, MarkPointCategory, Position, Series, SeriesBand,
+    SeriesCategory, SeriesConfig, SeriesLabel, SeriesLabelConfig, SketchConfig, SunburstLayout,
+    Symbol, TextConfig, TitleConfig, TooltipConfig, XAxisConfig, YAxisConfig,
 };
 pub use compact::compact_svg;
 pub use component::{
@@ -144,6 +151,10 @@ pub use component::{
 #[cfg(feature = "raster")]
 pub use encoder::*;
 pub use error::{Error, Result};
+pub use error_codes::{CodeInfo, FeatureTagInfo, error_codes, feature_tags};
+pub use fingerprint::render_fingerprint;
+#[cfg(feature = "pdf")]
+pub use pdf::*;
 
 #[cfg(feature = "c4")]
 pub use c4::{C4Chart, c4_to_svg, c4_to_svg_with_theme, c4_validate};
@@ -155,9 +166,10 @@ pub use d2::{D2Chart, d2_to_svg, d2_to_svg_with_theme, d2_validate};
 #[cfg(feature = "dbml")]
 pub use dbml::{DbmlChart, dbml_to_svg, dbml_to_svg_with_theme, dbml_validate};
 pub use diagram_lang::{
-    DiagramIssue, DiagramLanguage, DiagramLanguageInfo, DiagramRenderOptions, DiagramSeverity,
-    DiagramValidation, diagram_to_svg, diagram_to_svg_with_theme, list_diagram_languages,
-    render_diagram, render_diagram_with_limits, validate_diagram,
+    DiagramIssue, DiagramLanguage, DiagramLanguageInfo, DiagramRenderOptions, DiagramRepairOutcome,
+    DiagramSeverity, DiagramValidation, diagram_to_svg, diagram_to_svg_with_theme,
+    list_diagram_languages, render_diagram, render_diagram_with_limits, repair_diagram,
+    repair_diagram_with_limits, validate_diagram, validate_diagram_with_limits,
 };
 #[cfg(feature = "dot")]
 pub use dot::{DotChart, dot_to_svg, dot_to_svg_with_theme, dot_validate};
@@ -202,14 +214,17 @@ pub use radar_chart::{RadarChart, RadarIndicator, RadarShape};
 pub use sankey_chart::{SankeyChart, SankeyLink, SankeyNode};
 pub use scatter_chart::{DensityContour, MarginalHistogram, Regression, ScatterChart};
 pub use schema::{
-    ChartInfo, RenderLimits, SchemaLevel, ValidationIssue, chart_catalog, chart_example,
+    AppliedFix, ChartInfo, DisambiguationRule, RenderLimits, RepairOptions, RepairOutcome,
+    SchemaLevel, ValidationIssue, chart_catalog, chart_disambiguation_rules, chart_example,
     chart_json_schema, chart_json_schema_with, list_chart_types, render_chart_from_json,
     render_chart_from_json_with_limits, render_chart_from_value,
-    render_chart_from_value_with_limits, validate_chart_json, validate_chart_json_with_limits,
+    render_chart_from_value_with_limits, repair_chart_json, repair_chart_json_with_limits,
+    repair_chart_json_with_options, validate_chart_json, validate_chart_json_with_limits,
 };
 #[cfg(feature = "sources")]
 pub use sources::{
-    ConvertedDiagram, SourceFormat, SourceFormatInfo, convert_and_render_source, convert_source,
+    ConvertedDiagram, SourceFormat, SourceFormatInfo, convert_and_render_source,
+    convert_and_render_source_with_limits, convert_source, convert_source_with_limits,
     list_source_formats,
 };
 pub use stat_chart::{StatChart, StatItem};
@@ -223,7 +238,7 @@ pub use theme::Theme;
 pub use theme::{
     THEME_ANT, THEME_CHALK, THEME_DARK, THEME_GRAFANA, THEME_LIGHT, THEME_SHADCN, THEME_SHINE,
     THEME_VINTAGE, THEME_WALDEN, THEME_WESTEROS, add_theme, get_theme, list_theme_name,
-    list_themes,
+    list_themes, resolve_dark_theme_value, resolve_theme_value,
 };
 pub use theme_river_chart::ThemeRiverChart;
 pub use timeline_chart::{TimelineChart, TimelinePeriod};
@@ -232,6 +247,7 @@ pub use treemap_chart::TreemapChart;
 #[doc(hidden)]
 pub use util::{AxisValues, convert_to_points, get_quadrant};
 pub use util::{Box, Margin, NIL_VALUE, Point, format_string};
+pub use venn_chart::{VennChart, VennData};
 pub use waterfall_chart::{WaterfallChart, WaterfallData};
 #[cfg(feature = "wavedrom")]
 pub use wavedrom::{WaveDromChart, wavedrom_to_svg, wavedrom_to_svg_with_theme, wavedrom_validate};
@@ -293,6 +309,7 @@ impl_chart!(
     TimelineChart,
     TreeChart,
     TreemapChart,
+    VennChart,
     WaterfallChart,
     WordCloudChart,
 );

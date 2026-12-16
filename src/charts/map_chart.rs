@@ -22,6 +22,7 @@ use crate::charts::measure_text_width_family;
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 /// Latitude beyond which a Mercator map is cut off: the poles are
@@ -188,10 +189,17 @@ pub(crate) fn regions_from_value(value: &serde_json::Value, name_property: &str)
         .collect()
 }
 
-type GeoJsonMap = HashMap<String, Arc<serde_json::Value>>;
+#[derive(Clone)]
+struct RegisteredMap {
+    data: Arc<serde_json::Value>,
+    hash: u64,
+}
+
+type GeoJsonMap = HashMap<String, RegisteredMap>;
 
 static GEO_JSON_MAP: LazyLock<ArcSwap<GeoJsonMap>> =
     LazyLock::new(|| ArcSwap::from_pointee(HashMap::new()));
+static GEO_JSON_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Registers a named GeoJSON document so [`MapChart`] and [`crate::LinesChart`] can
 /// reference it in JSON via `"geo_json": "<name>"`.
@@ -211,12 +219,19 @@ pub fn register_geo_json(name: &str, geo_json: serde_json::Value) -> canvas::Res
             message: "geo_json must be a JSON object".to_string(),
         });
     }
-    let data = Arc::new(geo_json);
+    let bytes = serde_json::to_vec(&geo_json).unwrap_or_default();
+    let mut w = super::fingerprint::DigestWriter::new();
+    w.write_bytes(&bytes);
+    let entry = RegisteredMap {
+        data: Arc::new(geo_json),
+        hash: w.finish(),
+    };
     GEO_JSON_MAP.rcu(|maps| {
         let mut m: GeoJsonMap = (**maps).clone();
-        m.insert(name.to_string(), Arc::clone(&data));
+        m.insert(name.to_string(), entry.clone());
         m
     });
+    GEO_JSON_GENERATION.fetch_add(1, Ordering::Release);
     Ok(())
 }
 
@@ -228,7 +243,31 @@ pub fn list_geo_json() -> Vec<String> {
 }
 
 pub(crate) fn get_geo_json(name: &str) -> Option<Arc<serde_json::Value>> {
-    GEO_JSON_MAP.load().get(name).cloned()
+    GEO_JSON_MAP
+        .load()
+        .get(name)
+        .map(|entry| entry.data.clone())
+}
+
+#[inline]
+pub(crate) fn geo_generation() -> u64 {
+    GEO_JSON_GENERATION.load(Ordering::Acquire)
+}
+
+pub(crate) fn geo_registry_digest() -> (u64, u64) {
+    let _ = &*GEO_JSON_MAP;
+    // Read generation before snapshot so a concurrent write never tags stale
+    // data with a newer generation.
+    let generation = geo_generation();
+    let maps = GEO_JSON_MAP.load();
+    let mut entries: Vec<(&str, u64)> = maps.iter().map(|(k, v)| (k.as_str(), v.hash)).collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut w = super::fingerprint::DigestWriter::new();
+    for (name, hash) in entries {
+        w.write_str(name);
+        w.write_u64(hash);
+    }
+    (generation, w.finish())
 }
 
 pub(crate) fn resolve_geo_json(value: &serde_json::Value, name_property: &str) -> Vec<MapRegion> {
@@ -841,7 +880,7 @@ impl MapChart {
         let fill_alpha = self.fill_alpha(204);
         let default_color = get_color(&self.series.colors, if has_values { 3 } else { 0 });
 
-        for &idx in &order {
+        for (step, &idx) in order.iter().enumerate() {
             let point = points[idx];
             let pos = positions[idx];
             let r = radii[idx];
@@ -894,6 +933,12 @@ impl MapChart {
                 (false, None) => None,
             };
             let tooltip_text = tip_text.filter(|_| self.tooltip.show);
+            let point_class = match (self.animation.is_some(), tooltip_text.is_some()) {
+                (true, true) => Some("map-anim ct-trigger".to_string()),
+                (true, false) => Some("map-anim".to_string()),
+                (false, true) => Some("ct-trigger".to_string()),
+                (false, false) => None,
+            };
 
             content.circle(Circle {
                 stroke_color: Some(self.background_color),
@@ -902,7 +947,8 @@ impl MapChart {
                 cx: pos.x,
                 cy: pos.y,
                 r,
-                class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                class: point_class,
+                style: self.animation.as_ref().map(|a| a.delay_style(step)),
                 title: tooltip_text.clone(),
                 dataset,
                 ..Default::default()
@@ -941,7 +987,7 @@ impl MapChart {
                 dx * dx + dy * dy < pad_r * pad_r
             })
         };
-        for &idx in &order {
+        for (step, &idx) in order.iter().enumerate() {
             let point = points[idx];
             let finite_value = point.value.filter(|v| v.is_finite());
             let label = if let Some(fmt) = self
@@ -1037,6 +1083,8 @@ impl MapChart {
                     y: Some(ty),
                     text_anchor: Some(anchor.to_string()),
                     dominant_baseline: Some("central".to_string()),
+                    class: self.animation.as_ref().map(|_| "map-anim".to_string()),
+                    style: self.animation.as_ref().map(|a| a.delay_style(step)),
                     ..Default::default()
                 });
             }
@@ -1044,8 +1092,64 @@ impl MapChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        let tint = |a: u8, b: u8| (b as f32 + (a as f32 - b as f32) * 0.15).round() as u8;
+        let light_first = get_color(&light.series.colors, 0);
+        let light_bg = light.background_color;
+        let light_min = Color {
+            r: tint(light_first.r, light_bg.r),
+            g: tint(light_first.g, light_bg.g),
+            b: tint(light_first.b, light_bg.b),
+            a: 255,
+        };
+        let light_empty: Color = if light.is_light {
+            (235, 237, 240).into()
+        } else {
+            (60, 63, 70).into()
+        };
+        let dark_first = get_color(&dark.series.colors, 0);
+        let dark_bg = dark.background_color;
+        let dark_min = Color {
+            r: tint(dark_first.r, dark_bg.r),
+            g: tint(dark_first.g, dark_bg.g),
+            b: tint(dark_first.b, dark_bg.b),
+            a: 255,
+        };
+        let dark_empty: Color = if dark.is_light {
+            (235, 237, 240).into()
+        } else {
+            (60, 63, 70).into()
+        };
+        if dc.max_color == light_first {
+            dc.max_color = dark_first;
+        }
+        if dc.min_color == light_min {
+            dc.min_color = dark_min;
+        }
+        if dc.empty_color == light_empty {
+            dc.empty_color = dark_empty;
+        }
+        if dc.border_color == light_bg {
+            dc.border_color = dark_bg;
+        }
+        if dc.theme_label_color == Some(light.series.label.font.color) {
+            dc.theme_label_color = Some(dark.series.label.font.color);
+        }
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -1174,9 +1278,10 @@ impl MapChart {
         };
 
         let colors = self.scale_colors();
-        let mut labels: Vec<(Point, &str, Color)> = vec![];
+        let mut labels: Vec<(usize, Point, &str, Color)> = vec![];
         let track_regions = self.point_label_show && !valid_points.is_empty();
         let mut rendered_regions: Vec<(Vec<Vec<Point>>, Color)> = Vec::new();
+        let mut region_step = 0usize;
         for (region, polygons) in self.regions.iter().zip(projected.iter()) {
             // The outlines of the region on the plot, without the corners
             // that are too close to the one before to show.
@@ -1259,15 +1364,22 @@ impl MapChart {
             if track_regions {
                 rendered_regions.push((rings.clone(), fill));
             }
+            let shape_class = match (self.animation.is_some(), tooltip_text.is_some()) {
+                (true, true) => Some("map-anim ct-trigger".to_string()),
+                (true, false) => Some("map-anim".to_string()),
+                (false, true) => Some("ct-trigger".to_string()),
+                (false, false) => None,
+            };
+            let shape_style = self.animation.as_ref().map(|a| a.delay_style(region_step));
             content.shape(Shape {
                 color: Some(self.border_color),
                 stroke_width: self.border_width.max(0.0),
                 fill: Some(fill),
                 rings,
-                class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                class: shape_class,
+                style: shape_style,
                 title: tooltip_text.clone(),
                 dataset,
-                ..Default::default()
             });
             if let Some(text) = tooltip_text {
                 content.text_unmeasured(Text {
@@ -1291,14 +1403,15 @@ impl MapChart {
                 } else {
                     Color::white()
                 };
-                labels.push((center, &region.name, color));
+                labels.push((region_step, center, &region.name, color));
             }
+            region_step += 1;
         }
 
         // The names, over every region.
         let font_size = self.series.label.font.size;
         let mut boxes = LabelBoxes::new(true);
-        for (center, name, color) in labels {
+        for (region_step, center, name, color) in labels {
             let width = measure_text_width_family(&self.font_family, font_size, name)
                 .map(|b| b.width())
                 .unwrap_or_default();
@@ -1320,6 +1433,8 @@ impl MapChart {
                 y: Some(center.y),
                 text_anchor: Some("middle".to_string()),
                 dominant_baseline: Some("central".to_string()),
+                class: self.animation.as_ref().map(|_| "map-anim".to_string()),
+                style: self.animation.as_ref().map(|a| a.delay_style(region_step)),
                 ..Default::default()
             });
         }
@@ -1354,10 +1469,25 @@ impl MapChart {
             }
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes map-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .map-anim{{animation:map-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

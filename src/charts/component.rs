@@ -11,6 +11,7 @@
 // limitations under the License.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::vec;
@@ -63,6 +64,7 @@ pub(crate) static ATTR_DY: &str = "dy";
 pub(crate) static ATTR_R: &str = "r";
 pub(crate) static ATTR_D: &str = "d";
 pub(crate) static ATTR_CLASS: &str = "class";
+pub(crate) static ATTR_ARIA_LABEL: &str = "aria-label";
 pub(crate) static ATTR_STYLE: &str = "style";
 pub(crate) static ATTR_PATH_LENGTH: &str = "pathLength";
 
@@ -232,7 +234,9 @@ pub(crate) fn write_fill_svg_defs(
     };
     let mut id_buf = [0u8; 40];
     let id = fill_grad_id_buf(start_color, end_color, *angle, &mut id_buf);
-    if let Some(seen) = grad_seen {
+    if !super::adaptive::in_dual_pass_mode()
+        && let Some(seen) = grad_seen
+    {
         if seen.contains(id) {
             return;
         }
@@ -756,6 +760,41 @@ pub enum Component {
     },
     /// Closes an SVG `</a>` hyperlink wrapper.
     LinkClose,
+    /// Opens an SVG `<g>` wrapper with optional `class`, `style`, and `<title>`.
+    GroupOpen {
+        /// Optional CSS class attribute.
+        class: Option<String>,
+        /// Optional inline style attribute.
+        style: Option<String>,
+        /// Optional `<title>...</title>` child element.
+        title: Option<String>,
+    },
+    /// Closes an SVG `</g>` wrapper opened by [`Component::GroupOpen`].
+    GroupClose,
+}
+
+#[allow(dead_code)]
+pub(crate) fn write_group_open_svg(
+    out: &mut String,
+    class: Option<&str>,
+    style: Option<&str>,
+    title: Option<&str>,
+) {
+    let mut w = TagWriter::open(out, TAG_GROUP);
+    if let Some(c) = class.filter(|s| !s.is_empty()) {
+        w.text(ATTR_CLASS, c);
+    }
+    if let Some(s) = style.filter(|s| !s.is_empty()) {
+        w.text(ATTR_STYLE, s);
+    }
+    w.open_group();
+    if let Some(tip) = title
+        && !tip.is_empty()
+    {
+        out.push_str("<title>");
+        write_escaped_text(out, tip);
+        out.push_str("</title>");
+    }
 }
 
 #[allow(dead_code)]
@@ -803,6 +842,14 @@ pub struct RawPath {
     pub stroke_linejoin: Option<&'static str>,
     /// Translation applied to the path data.
     pub offset: (f32, f32),
+    /// CSS class attribute of the SVG element.
+    pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
+    /// Optional native `<title>` child (hover tooltip / accessible name).
+    pub title: Option<String>,
+    /// `data-*` attributes, see [`Rect::dataset`].
+    pub dataset: Vec<(String, String)>,
 }
 
 #[allow(dead_code)]
@@ -844,7 +891,10 @@ impl RawPath {
                 w.raw("stroke-linejoin", join);
             }
         }
-        w.close();
+        w.opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
+            .dataset(&self.dataset);
+        w.close_with_title(&self.title);
     }
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -866,6 +916,14 @@ pub struct Line {
     // dash array
     /// SVG stroke dash array.
     pub stroke_dash_array: Option<String>,
+    /// CSS class attribute of the SVG element.
+    pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
+    /// Optional native `<title>` child (hover tooltip / accessible name).
+    pub title: Option<String>,
+    /// `data-*` attributes, see [`Rect::dataset`].
+    pub dataset: Vec<(String, String)>,
 }
 
 impl Default for Line {
@@ -878,11 +936,23 @@ impl Default for Line {
             right: 0.0,
             bottom: 0.0,
             stroke_dash_array: None,
+            class: None,
+            style: None,
+            title: None,
+            dataset: vec![],
         }
     }
 }
 
 impl Line {
+    /// Returns `true` when this line carries no metadata beyond its stroke paint.
+    #[inline]
+    pub(crate) fn is_bare(&self) -> bool {
+        self.class.is_none()
+            && self.style.is_none()
+            && self.title.is_none()
+            && self.dataset.is_empty()
+    }
     /// Renders the component to an SVG fragment.
     pub fn svg(&self) -> String {
         let mut out = String::new();
@@ -897,8 +967,11 @@ impl Line {
         w.stroke_width(self.stroke_width, false);
         self.write_coordinates(&mut w);
         w.color(ATTR_STROKE, ATTR_STROKE_OPACITY, self.color)
-            .opt_text(ATTR_STROKE_DASH_ARRAY, self.stroke_dash_array.as_ref());
-        w.close();
+            .opt_text(ATTR_STROKE_DASH_ARRAY, self.stroke_dash_array.as_ref())
+            .opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
+            .dataset(&self.dataset);
+        w.close_with_title(&self.title);
     }
     /// Writes only the end points, for lines inside a `<g>` that carries the
     /// stroke attributes.
@@ -1024,6 +1097,14 @@ pub struct Polyline {
     pub stroke_width: f32,
     /// The points of the line.
     pub points: Vec<Point>,
+    /// CSS class attribute of the SVG element.
+    pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
+    /// Optional native `<title>` child (hover tooltip / accessible name).
+    pub title: Option<String>,
+    /// `data-*` attributes, see [`Rect::dataset`].
+    pub dataset: Vec<(String, String)>,
 }
 
 impl Default for Polyline {
@@ -1032,6 +1113,10 @@ impl Default for Polyline {
             color: None,
             stroke_width: 1.0,
             points: vec![],
+            class: None,
+            style: None,
+            title: None,
+            dataset: vec![],
         }
     }
 }
@@ -1053,8 +1138,11 @@ impl Polyline {
         if !self.points.is_empty() {
             w.attr_raw_fn(ATTR_POINTS, |out| write_point_list(out, &self.points));
         }
-        w.color(ATTR_STROKE, ATTR_STROKE_OPACITY, self.color);
-        w.close();
+        w.color(ATTR_STROKE, ATTR_STROKE_OPACITY, self.color)
+            .opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
+            .dataset(&self.dataset);
+        w.close_with_title(&self.title);
     }
 }
 
@@ -1080,6 +1168,8 @@ pub struct Circle {
     pub title: Option<String>,
     /// Optional CSS class (used for the hover-tooltip trigger).
     pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
     /// `data-*` attributes, see [`Rect::dataset`].
     pub dataset: Vec<(String, String)>,
 }
@@ -1096,6 +1186,7 @@ impl Default for Circle {
             r: 3.0,
             title: None,
             class: None,
+            style: None,
             dataset: vec![],
         }
     }
@@ -1138,6 +1229,7 @@ impl Circle {
             }
         }
         w.opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
             .dataset(&self.dataset);
         w.close_with_title(&self.title);
     }
@@ -1147,6 +1239,7 @@ impl Circle {
         let mut w = TagWriter::open(out, TAG_CIRCLE);
         self.write_geometry(&mut w);
         w.opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
             .dataset(&self.dataset);
         w.close_with_title(&self.title);
     }
@@ -1221,6 +1314,7 @@ impl Arrow {
             close: true,
             stroke_dash_array: None,
             class: None,
+            style: None,
             path_length: None,
         }
         .write_svg(out);
@@ -1444,6 +1538,8 @@ pub struct Text {
     pub alignment_baseline: Option<String>,
     /// CSS class attribute of the SVG element.
     pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
     /// Optional inline styled spans; when non-empty, rendered as `<tspan>`
     /// children instead of `text`.
     pub spans: Vec<TextSpan>,
@@ -1460,7 +1556,19 @@ impl Text {
         self.write_svg_with_font(out, None);
     }
     pub(crate) fn write_svg_with_font(&self, out: &mut String, default_font: Option<&str>) {
+        self.write_svg_with_options(out, default_font, false);
+    }
+    pub(crate) fn write_svg_with_options(
+        &self,
+        out: &mut String,
+        default_font: Option<&str>,
+        text_as_paths: bool,
+    ) {
         if self.spans.is_empty() && self.text.is_empty() {
+            return;
+        }
+        if text_as_paths {
+            self.write_svg_as_paths(out, default_font, true);
             return;
         }
         let mut w = TagWriter::open(out, TAG_TEXT);
@@ -1496,14 +1604,94 @@ impl Text {
                     .filter(|ff| Some(ff.as_str()) != default_font),
             )
             .color(ATTR_FILL, ATTR_FILL_OPACITY, self.font_color)
-            .opt_text(ATTR_CLASS, self.class.as_ref());
+            .opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref());
         self.write_content(w);
     }
-    pub(crate) fn write_svg_in_group(&self, out: &mut String) {
-        self.write_svg_in_group_opts(out, false);
+    pub(crate) fn plain_label(&self) -> Cow<'_, str> {
+        if self.spans.is_empty() {
+            return Cow::Borrowed(&self.text);
+        }
+        let total: usize = self.spans.iter().map(|s| s.text.len()).sum();
+        let mut label = String::with_capacity(total);
+        for s in &self.spans {
+            label.push_str(&s.text);
+        }
+        Cow::Owned(label)
+    }
+    pub(crate) fn write_svg_as_paths(
+        &self,
+        out: &mut String,
+        default_font: Option<&str>,
+        emit_fill: bool,
+    ) {
+        if self.spans.is_empty() && self.text.is_empty() {
+            return;
+        }
+        let runs: Vec<font::TextPathRun<'_>> = self
+            .spans
+            .iter()
+            .map(|s| font::TextPathRun {
+                text: &s.text,
+                bold: s.bold,
+                italic: s.italic,
+            })
+            .collect();
+        let spec = font::TextPathSpec {
+            font_family: self
+                .font_family
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(default_font),
+            font_size: self.font_size,
+            font_weight: self.font_weight.as_deref(),
+            font_style: self.font_style.as_deref(),
+            x: self.x,
+            y: self.y,
+            dx: self.dx,
+            dy: self.dy,
+            line_height: self.line_height,
+            dominant_baseline: self.dominant_baseline.as_deref(),
+            alignment_baseline: self.alignment_baseline.as_deref(),
+            text_anchor: self.text_anchor.as_deref(),
+            text: &self.text,
+            runs: &runs,
+        };
+        let path_d = font::text_to_svg_path(&spec);
+        let label = self.plain_label();
+        let mut w = TagWriter::open(out, TAG_GROUP);
+        w.text(ATTR_ARIA_LABEL, &label)
+            .opt_text(ATTR_TRANSFORM, self.transform.as_ref());
+        if emit_fill {
+            w.color(ATTR_FILL, ATTR_FILL_OPACITY, self.font_color);
+        }
+        w.opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref());
+        if path_d.is_empty() {
+            w.close();
+        } else {
+            w.close_with_fn(|out| {
+                out.push_str("<path d=\"");
+                out.push_str(&path_d);
+                out.push_str("\"/>");
+            });
+        }
     }
     pub(crate) fn write_svg_in_group_opts(&self, out: &mut String, emit_text_anchor: bool) {
+        self.write_svg_in_group_with_options(out, emit_text_anchor, None, false);
+    }
+    pub(crate) fn write_svg_in_group_with_options(
+        &self,
+        out: &mut String,
+        emit_text_anchor: bool,
+        default_font: Option<&str>,
+        text_as_paths: bool,
+    ) {
         if self.spans.is_empty() && self.text.is_empty() {
+            return;
+        }
+        if text_as_paths {
+            self.write_svg_as_paths(out, default_font, false);
             return;
         }
         let mut w = TagWriter::open(out, TAG_TEXT);
@@ -1518,7 +1706,8 @@ impl Text {
                 self.text_anchor.as_ref().filter(|v| v.as_str() != "start"),
             );
         }
-        w.opt_text(ATTR_CLASS, self.class.as_ref());
+        w.opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref());
         self.write_content(w);
     }
     fn write_content(&self, w: TagWriter<'_>) {
@@ -2167,6 +2356,7 @@ struct BaseLine<'a> {
     pub close: bool,
     pub stroke_dash_array: Option<String>,
     pub class: Option<String>,
+    pub style: Option<String>,
     pub path_length: Option<f32>,
 }
 
@@ -2235,6 +2425,11 @@ impl<'a> BaseLine<'a> {
         let outer_has_fill_none = draw_symbol && self.fill.is_none() && symbol_fill == Some(None);
         let group_has_sw =
             draw_symbol && (is_circle_symbol || is_unit_stroke_width(self.stroke_width));
+        let is_line_draw = self
+            .class
+            .as_deref()
+            .is_some_and(|c| c.starts_with("line-anim"));
+        let class_on_group = draw_symbol && !is_line_draw;
 
         if draw_symbol {
             let mut gw = TagWriter::open(out, TAG_GROUP);
@@ -2244,6 +2439,10 @@ impl<'a> BaseLine<'a> {
             gw.color(ATTR_STROKE, ATTR_STROKE_OPACITY, self.color);
             if outer_has_fill_none {
                 gw.raw(ATTR_FILL, "none");
+            }
+            if class_on_group {
+                gw.opt_text(ATTR_CLASS, self.class.as_ref())
+                    .opt_text(ATTR_STYLE, self.style.as_ref());
             }
             out.push('>');
         }
@@ -2308,8 +2507,13 @@ impl<'a> BaseLine<'a> {
             write_float(out, pl);
             out.push('"');
         }
-        if let Some(class) = &self.class {
-            push_attr(out, ATTR_CLASS, class);
+        if !class_on_group {
+            if let Some(class) = &self.class {
+                push_attr(out, ATTR_CLASS, class);
+            }
+            if let Some(style) = &self.style {
+                push_attr(out, ATTR_STYLE, style);
+            }
         }
         out.push_str("/>");
         if draw_symbol {
@@ -2348,6 +2552,8 @@ pub struct SmoothLine {
     pub stroke_dash_array: Option<String>,
     /// CSS class attribute of the SVG element.
     pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
     /// SVG pathLength attribute (used by animations).
     pub path_length: Option<f32>,
 }
@@ -2361,6 +2567,7 @@ impl Default for SmoothLine {
             symbol: Some(Symbol::Circle(2.0, None)),
             stroke_dash_array: None,
             class: None,
+            style: None,
             path_length: None,
         }
     }
@@ -2392,6 +2599,7 @@ impl SmoothLine {
             close: false,
             stroke_dash_array: self.stroke_dash_array.clone(),
             class: self.class.clone(),
+            style: self.style.clone(),
             path_length: self.path_length,
         }
         .write_svg(out);
@@ -2483,6 +2691,8 @@ pub struct SmoothBand {
     pub fill: Option<Color>,
     /// CSS class attribute of the SVG element.
     pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
     /// Optional native `<title>` child (hover tooltip / accessible name).
     pub title: Option<String>,
     /// `data-*` attributes, see [`Rect::dataset`].
@@ -2522,6 +2732,7 @@ impl SmoothBand {
         });
         w.color(ATTR_FILL, ATTR_FILL_OPACITY, self.fill)
             .opt_text(ATTR_CLASS, self.class.as_ref())
+            .opt_text(ATTR_STYLE, self.style.as_ref())
             .dataset(&self.dataset);
         w.close_with_title(&self.title);
     }
@@ -2546,6 +2757,8 @@ pub struct StraightLine {
     pub stroke_dash_array: Option<String>,
     /// CSS class attribute of the SVG element.
     pub class: Option<String>,
+    /// Inline style attribute of the SVG element.
+    pub style: Option<String>,
     /// SVG pathLength attribute (used by animations).
     pub path_length: Option<f32>,
     /// Draws the line as steps between its points; the markers stay on the
@@ -2564,6 +2777,7 @@ impl Default for StraightLine {
             close: false,
             stroke_dash_array: None,
             class: None,
+            style: None,
             path_length: None,
             step: None,
         }
@@ -2590,6 +2804,7 @@ impl StraightLine {
             close: self.close,
             stroke_dash_array: self.stroke_dash_array.clone(),
             class: self.class.clone(),
+            style: self.style.clone(),
             path_length: self.path_length,
         }
         .write_svg(out);
@@ -2870,7 +3085,8 @@ impl Axis {
 
         let is_transparent = self
             .stroke_color
-            .is_some_and(|color| color.is_transparent());
+            .is_some_and(|color| color.is_transparent())
+            && !super::adaptive::in_dual_pass_mode();
 
         let mut line_segments = vec![];
         if !is_transparent {
@@ -3178,10 +3394,19 @@ impl Axis {
     pub(crate) fn write_svg(&self, out: &mut String) -> Result<()> {
         self.write_svg_with_font(out, None)
     }
+    #[allow(dead_code)]
     pub(crate) fn write_svg_with_font(
         &self,
         out: &mut String,
         default_font: Option<&str>,
+    ) -> Result<()> {
+        self.write_svg_with_options(out, default_font, false)
+    }
+    pub(crate) fn write_svg_with_options(
+        &self,
+        out: &mut String,
+        default_font: Option<&str>,
+        text_as_paths: bool,
     ) -> Result<()> {
         let AxisParts {
             is_transparent: _,
@@ -3204,6 +3429,28 @@ impl Axis {
             .iter()
             .filter(|t| !t.spans.is_empty() || !t.text.is_empty())
             .collect();
+        if text_as_paths {
+            let first = non_empty.first().copied();
+            if !super::adaptive::in_dual_pass_mode()
+                && non_empty.len() >= 2
+                && let Some(first) = first
+                && first.font_color.is_some()
+                && non_empty.iter().all(|t| t.font_color == first.font_color)
+            {
+                let mut w = TagWriter::open(out, TAG_GROUP);
+                w.color(ATTR_FILL, ATTR_FILL_OPACITY, first.font_color);
+                w.close_with_fn(|out| {
+                    for t in &non_empty {
+                        t.write_svg_as_paths(out, default_font, false);
+                    }
+                });
+            } else {
+                for t in &non_empty {
+                    t.write_svg_as_paths(out, default_font, true);
+                }
+            }
+            return Ok(());
+        }
         if non_empty.len() == 1 {
             non_empty[0].write_svg_with_font(out, default_font);
         } else if non_empty.len() >= 2 {
@@ -3364,11 +3611,21 @@ impl Legend {
     pub(crate) fn write_svg(&self, out: &mut String) {
         self.write_svg_with_font(out, None, false);
     }
+    #[allow(dead_code)]
     pub(crate) fn write_svg_with_font(
         &self,
         out: &mut String,
         default_font: Option<&str>,
         in_text_group: bool,
+    ) {
+        self.write_svg_with_options(out, default_font, in_text_group, false);
+    }
+    pub(crate) fn write_svg_with_options(
+        &self,
+        out: &mut String,
+        default_font: Option<&str>,
+        in_text_group: bool,
+        text_as_paths: bool,
     ) {
         let stroke_width = 2.0;
         match self.category {
@@ -3451,6 +3708,20 @@ impl Legend {
             }
         }
         if !self.text.is_empty() {
+            if text_as_paths {
+                let label = Text {
+                    text: self.text.clone(),
+                    font_family: (!self.font_family.is_empty()).then(|| self.font_family.clone()),
+                    font_size: Some(self.font_size),
+                    font_color: self.font_color,
+                    font_weight: self.font_weight.clone(),
+                    x: Some(self.left + LEGEND_WIDTH + LEGEND_TEXT_MARGIN),
+                    y: Some(self.top + self.font_size),
+                    ..Default::default()
+                };
+                label.write_svg_as_paths(out, default_font, !in_text_group);
+                return;
+            }
             let mut w = TagWriter::open(out, TAG_TEXT);
             if in_text_group {
                 w.float(ATTR_X, self.left + LEGEND_WIDTH + LEGEND_TEXT_MARGIN)
@@ -3670,6 +3941,7 @@ mod tests {
                 right: 300.0,
                 bottom: 10.0,
                 stroke_dash_array: Some("4,2".to_string()),
+                ..Default::default()
             }
             .svg()
         );
@@ -3797,7 +4069,8 @@ mod tests {
                     (10.0, 30.0).into(),
                     (20.0, 60.0).into(),
                     (30.0, 120.0).into(),
-                ]
+                ],
+                ..Default::default()
             }
             .svg()
         );
@@ -3812,7 +4085,8 @@ mod tests {
                     (10.0, 30.0).into(),
                     (20.0, 60.0).into(),
                     (30.0, 120.0).into(),
-                ]
+                ],
+                ..Default::default()
             }
             .svg()
         );
@@ -3827,7 +4101,8 @@ mod tests {
                     (10.0, 30.0).into(),
                     (20.0, 60.0).into(),
                     (30.0, 120.0).into(),
-                ]
+                ],
+                ..Default::default()
             }
             .svg()
         );
@@ -4368,6 +4643,7 @@ mod tests {
             class: Some("band".to_string()),
             title: Some("A & B".to_string()),
             dataset: vec![("k".to_string(), "v".to_string())],
+            ..Default::default()
         };
         let mut streamed_band = String::new();
         band.write_svg(&mut streamed_band);

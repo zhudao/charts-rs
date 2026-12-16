@@ -313,7 +313,7 @@ fn errors_report_line_numbers() {
     let empty_err = mermaid_to_svg("   \n  ").unwrap_err().to_string();
     assert!(empty_err.contains("empty"), "{empty_err}");
 
-    let unsupported = mermaid_to_svg("\n\njourney\n  title Trip")
+    let unsupported = mermaid_to_svg("\n\nzenuml\n  A->B: hi")
         .unwrap_err()
         .to_string();
     assert!(unsupported.contains("line 3"), "{unsupported}");
@@ -861,6 +861,8 @@ fn rasterizes_mermaid_diagrams_to_png() {
         "quadrantChart\n  x-axis Low --> High\n  y-axis Low --> High\n  P: [0.4, 0.7]",
         "radar-beta\n  axis a, b, c\n  curve s{10, 20, 30}",
         "treemap-beta\n  \"A\"\n    \"B\": 10",
+        "journey\n  title Trip\n  section Day 1\n    Pack bags: 5: Alice\n    Board train: 3: Alice, Bob",
+        "requirementDiagram\n  requirement r1 {\n    id: 1\n    text: must work\n    risk: high\n    verifymethod: test\n  }\n  element e1 {\n    type: service\n  }\n  e1 - satisfies -> r1",
     ];
     for src in samples {
         let svg = mermaid_to_svg(src).unwrap();
@@ -1040,6 +1042,17 @@ fn mermaid_snapshots() {
     common::assert_snapshot!(
         "mermaid_chart/architecture_json.svg",
         architecture.svg().unwrap()
+    );
+
+    let journey =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/journey.json")).unwrap();
+    common::assert_snapshot!("mermaid_chart/journey_json.svg", journey.svg().unwrap());
+
+    let requirement =
+        MermaidChart::from_json(include_str!("../asset/mermaid_chart/requirement.json")).unwrap();
+    common::assert_snapshot!(
+        "mermaid_chart/requirement_json.svg",
+        requirement.svg().unwrap()
     );
 }
 
@@ -3683,5 +3696,306 @@ fn mermaid_c4_without_c4_feature_reports_helpful_feature_disabled_hint() {
                 .as_deref()
                 .is_some_and(|s| s.contains("c4"))
         );
+    }
+}
+
+#[test]
+fn journey_diagram_full_features() {
+    use charts_rs::{RenderLimits, list_themes, render_chart_from_json_with_limits};
+
+    let src = r##"
+---
+title: Onboarding Flow
+config:
+  themeVariables:
+    primaryColor: "#2563eb"
+---
+journey
+    accTitle: Onboarding Journey
+    accDescr: Step-by-step satisfaction scores across two roles
+    Sign up: 5: User
+    section Setup
+      Connect repo: 4: User, Admin
+      Configure SSO: 2: Admin
+      Initial deploy: 1: DevOps
+      Verify rollout: 3: DevOps, Admin, Lead, QA
+"##;
+    mermaid_validate(src).unwrap();
+    let svg = mermaid_to_svg(src).unwrap();
+    assert_valid_svg(&svg);
+    assert!(svg.contains("Onboarding Flow"));
+    assert!(svg.contains("Sign up"));
+    assert!(svg.contains("Connect repo"));
+    assert!(svg.contains("DevOps"));
+    assert!(svg.contains("<title id=\"mermaid-title\">Onboarding Journey</title>"));
+    assert!(!svg.contains('😀') && !svg.contains('😐') && !svg.contains('😞'));
+
+    for theme_name in list_themes() {
+        let themed = mermaid_to_svg_with_theme(src, theme_name)
+            .unwrap_or_else(|e| panic!("journey failed on theme `{theme_name}`: {e}"));
+        assert_valid_svg(&themed);
+    }
+
+    let mut sketch = MermaidChart::new(src);
+    sketch.sketch = Some(Default::default());
+    assert_valid_svg(&sketch.svg().unwrap());
+
+    let mut limits = RenderLimits::default();
+    limits.max_nodes = 3;
+    let err = render_chart_from_json_with_limits(
+        "mermaid",
+        &serde_json::json!({ "source": src }).to_string(),
+        &limits,
+    )
+    .unwrap_err();
+    assert_eq!("limit_exceeded", err.code());
+
+    let bad = mermaid_validate("journey\n  section Empty\n    Oops: 9: Me").unwrap_err();
+    assert!(bad.to_string().contains("line 3"), "{bad}");
+}
+
+#[test]
+fn requirement_diagram_full_features() {
+    use charts_rs::{RenderLimits, list_themes, render_chart_from_json_with_limits};
+
+    let src = r#"
+requirementDiagram
+    direction LR
+    requirement sys_req {
+        id: 1
+        text: System shall respond under 50ms p99 under peak load with full auditability enabled.
+        risk: high
+        verifymethod: test
+    }
+    functionalRequirement f_req {
+        id: 1.1
+        text: Parse token
+        risk: medium
+        verifymethod: inspection
+    }
+    interfaceRequirement i_req {
+        id: 1.2
+        text: HTTP JSON endpoint
+        risk: low
+        verifymethod: analysis
+    }
+    performanceRequirement p_req {
+        id: 1.3
+        text: 10k RPS
+        risk: high
+        verifymethod: demonstration
+    }
+    physicalRequirement ph_req {
+        id: 1.4
+        text: ARM64 compatible
+        risk: low
+        verifymethod: inspection
+    }
+    designConstraint dc_req {
+        id: 1.5
+        text: Zero runtime deps
+        risk: medium
+        verifymethod: analysis
+    }
+    element svc_el {
+        type: Rust Service
+        docref: ADR-007
+    }
+    sys_req - contains -> f_req
+    f_req - derives -> i_req
+    i_req - copies -> p_req
+    p_req - refines -> ph_req
+    dc_req <- traces - ph_req
+    svc_el - satisfies -> sys_req
+    svc_el - verifies -> f_req
+"#;
+    mermaid_validate(src).unwrap();
+    let svg = mermaid_to_svg(src).unwrap();
+    assert_valid_svg(&svg);
+    assert!(svg.contains("«Requirement»"));
+    assert!(svg.contains("«Design Constraint»"));
+    assert!(svg.contains("«Element»"));
+    assert!(svg.contains("«satisfies»"));
+    assert!(svg.contains("«traces»"));
+
+    for theme_name in list_themes() {
+        let themed = mermaid_to_svg_with_theme(src, theme_name)
+            .unwrap_or_else(|e| panic!("requirementDiagram failed on theme `{theme_name}`: {e}"));
+        assert_valid_svg(&themed);
+    }
+
+    let mut sketch = MermaidChart::new(src);
+    sketch.sketch = Some(Default::default());
+    assert_valid_svg(&sketch.svg().unwrap());
+
+    let mut limits = RenderLimits::default();
+    limits.max_nodes = 2;
+    let err = render_chart_from_json_with_limits(
+        "mermaid",
+        &serde_json::json!({ "source": src }).to_string(),
+        &limits,
+    )
+    .unwrap_err();
+    assert_eq!("limit_exceeded", err.code());
+
+    let bad = mermaid_validate("requirementDiagram\n  requirement R {\n    risk: invalid\n  }")
+        .unwrap_err();
+    assert!(bad.to_string().contains("line 3"), "{bad}");
+}
+
+#[test]
+fn mermaid_capabilities_covers_all_21_types_aliases_dark_theme_and_text_as_paths() {
+    let caps = mermaid_capabilities();
+    let expected_count = if cfg!(feature = "c4") { 26 } else { 21 };
+    assert_eq!(caps.supported_diagrams.len(), expected_count);
+    assert_eq!(caps.diagram_aliases.len(), 10);
+
+    let canonical_samples: &[(&str, &str)] = &[
+        ("flowchart", "flowchart LR\n  A[Start] --> B[End]"),
+        ("sequenceDiagram", "sequenceDiagram\n  Alice->>Bob: Hi"),
+        ("stateDiagram-v2", "stateDiagram-v2\n  [*] --> Ready"),
+        ("classDiagram", "classDiagram\n  class Service"),
+        ("erDiagram", "erDiagram\n  USER ||--o{ ORDER : places"),
+        (
+            "gantt",
+            "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section S\n  Task :a1, 2026-01-01, 2d",
+        ),
+        ("pie", "pie title Split\n  \"A\" : 60\n  \"B\" : 40"),
+        (
+            "quadrantChart",
+            "quadrantChart\n  title Priorities\n  Task: [0.3, 0.8]",
+        ),
+        ("mindmap", "mindmap\n  root((Core))\n    Child"),
+        ("timeline", "timeline\n  title History\n  2025 : Launch"),
+        ("sankey-beta", "sankey-beta\nA,B,10"),
+        (
+            "xychart-beta",
+            "xychart-beta\n  title \"Stats\"\n  x-axis [Q1, Q2]\n  bar [10, 20]",
+        ),
+        ("gitGraph", "gitGraph\n  commit"),
+        ("kanban", "kanban\n  todo[Todo]\n    t1[Task 1]"),
+        (
+            "block-beta",
+            "block-beta\n  A[\"API\"]\n  B[\"DB\"]\n  A --> B",
+        ),
+        (
+            "packet-beta",
+            "packet-beta\n  0-15: \"Src\"\n  16-31: \"Dst\"",
+        ),
+        (
+            "architecture-beta",
+            "architecture-beta\n  service api(server)[API]\n  service db(database)[DB]\n  api:R --> L:db",
+        ),
+        (
+            "radar-beta",
+            "radar-beta\n  axis a[\"Speed\"], b[\"Memory\"], c[\"Safety\"]\n  curve c1[\"App\"]{80, 70, 90}",
+        ),
+        ("treemap-beta", "treemap-beta\n  \"Root\"\n    \"Leaf\": 10"),
+        (
+            "journey",
+            "journey\n  title Onboarding\n  section Start\n    Sign up: 5: User",
+        ),
+        (
+            "requirementDiagram",
+            "requirementDiagram\n  requirement req1 {\n    id: 1\n    text: Fast\n    risk: low\n    verifymethod: test\n  }\n  element app {\n    type: service\n  }\n  app - satisfies -> req1",
+        ),
+    ];
+    for &(kw, sample) in canonical_samples {
+        assert!(
+            caps.supported_diagrams.contains(&kw),
+            "missing `{kw}` in mermaid_capabilities().supported_diagrams"
+        );
+        mermaid_validate(sample).unwrap_or_else(|e| panic!("canonical `{kw}` failed: {e}"));
+        assert_valid_svg(
+            &mermaid_to_svg(sample).unwrap_or_else(|e| panic!("canonical `{kw}` render: {e}")),
+        );
+    }
+
+    #[cfg(feature = "c4")]
+    for &(kw, sample) in &[
+        ("C4Context", "C4Context\n  Person(u, \"User\")"),
+        (
+            "C4Container",
+            "C4Container\n  Container(a, \"API\", \"Rust\")",
+        ),
+        (
+            "C4Component",
+            "C4Component\n  Component(c, \"Auth\", \"Mod\")",
+        ),
+        ("C4Dynamic", "C4Dynamic\n  Person(u, \"User\")"),
+        (
+            "C4Deployment",
+            "C4Deployment\n  Deployment_Node(n, \"AWS\")",
+        ),
+    ] {
+        assert!(caps.supported_diagrams.contains(&kw));
+        mermaid_validate(sample).unwrap_or_else(|e| panic!("C4 `{kw}` failed: {e}"));
+        assert_valid_svg(
+            &mermaid_to_svg(sample).unwrap_or_else(|e| panic!("C4 `{kw}` render: {e}")),
+        );
+    }
+
+    let alias_samples: &[(&str, &str)] = &[
+        ("graph", "graph TD\n  A --> B"),
+        ("stateDiagram", "stateDiagram\n  [*] --> Ready"),
+        ("classDiagram-v2", "classDiagram-v2\n  class Service"),
+        ("sankey", "sankey\nA,B,10"),
+        (
+            "xychart",
+            "xychart\n  title \"Stats\"\n  x-axis [Q1, Q2]\n  bar [10, 20]",
+        ),
+        (
+            "radar",
+            "radar\n  axis a[\"Speed\"], b[\"Memory\"], c[\"Safety\"]\n  curve c1[\"App\"]{80, 70, 90}",
+        ),
+        ("treemap", "treemap\n  \"Root\"\n    \"Leaf\": 10"),
+        ("packet", "packet\n  0-15: \"Src\"\n  16-31: \"Dst\""),
+        ("block", "block\n  A[\"API\"]\n  B[\"DB\"]\n  A --> B"),
+        (
+            "architecture",
+            "architecture\n  service api(server)[API]\n  service db(database)[DB]\n  api:R --> L:db",
+        ),
+    ];
+    for &(alias, canonical) in caps.diagram_aliases {
+        let sample = alias_samples
+            .iter()
+            .find(|&&(k, _)| k == alias)
+            .map(|&(_, s)| s)
+            .unwrap_or_else(|| panic!("missing alias test sample for `{alias}` -> `{canonical}`"));
+        mermaid_validate(sample).unwrap_or_else(|e| panic!("alias `{alias}` validate: {e}"));
+        assert_valid_svg(
+            &mermaid_to_svg(sample).unwrap_or_else(|e| panic!("alias `{alias}` render: {e}")),
+        );
+    }
+
+    // Verify `dark_theme` + `text_as_paths` composition on flowchart, adapter,
+    // `journey`, and `requirementDiagram`.
+    for &src in &[
+        canonical_samples[0].1,
+        canonical_samples[6].1,
+        canonical_samples[19].1,
+        canonical_samples[20].1,
+    ] {
+        let chart = MermaidChart::from_json(
+            &serde_json::json!({
+                "source": src,
+                "dark_theme": THEME_DARK,
+                "text_as_paths": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let svg = chart.svg().unwrap();
+        assert_valid_svg(&svg);
+        assert!(svg.contains("@media (prefers-color-scheme: dark)"), "{svg}");
+        assert!(
+            !svg.contains("<text"),
+            "text_as_paths must outline all <text> elements: {svg}"
+        );
+        let mut dark = MermaidChart::new_with_theme(src, THEME_DARK);
+        dark.text_as_paths = true;
+        let dark_svg = dark.svg().unwrap();
+        assert_valid_svg(&dark_svg);
+        assert!(!dark_svg.contains("<text"), "{dark_svg}");
     }
 }

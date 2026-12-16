@@ -60,10 +60,10 @@ impl std::ops::DerefMut for FunnelChart {
 
 impl FunnelChart {
     fn fill_default(&mut self) {
-        if self.funnel_gap <= 0.0 {
+        if !self.funnel_gap.is_finite() || self.funnel_gap <= 0.0 {
             self.funnel_gap = 2.0;
         }
-        if self.min_width <= 0.0 {
+        if !self.min_width.is_finite() || self.min_width <= 0.0 {
             self.min_width = 20.0;
         }
         // default label position
@@ -116,8 +116,22 @@ impl FunnelChart {
     }
 
     /// Renders the funnel chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -140,6 +154,9 @@ impl FunnelChart {
 
         let funnel_width = c.width();
         let funnel_height = c.height();
+        if funnel_width <= 0.0 || funnel_height <= 0.0 {
+            return Ok(c);
+        }
 
         // ── Collect & sort series ─────────────────────────────────────────────
         // Tuple: (color_index, value, name).
@@ -148,29 +165,36 @@ impl FunnelChart {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let val: f32 = s.iter_values().sum();
+                let sum: f64 = s
+                    .iter_values()
+                    .filter(|&v| v != NIL_VALUE && v.is_finite())
+                    .map(|v| f64::from(v.max(0.0)))
+                    .sum();
+                let val = sum.min(f64::from(f32::MAX)) as f32;
                 (s.index.unwrap_or(i), val, s.name.clone())
             })
             .collect();
 
         if self.sort_ascending {
-            stages.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            stages.sort_by(|a, b| a.1.total_cmp(&b.1));
         } else {
-            stages.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            stages.sort_by(|a, b| b.1.total_cmp(&a.1));
         }
 
-        let max_val = stages
-            .iter()
-            .map(|(_, v, _)| *v)
-            .fold(f32::NEG_INFINITY, f32::max);
-        if max_val <= 0.0 {
+        let max_val = stages.iter().map(|(_, v, _)| *v).fold(0.0_f32, f32::max);
+        if !max_val.is_finite() || max_val <= 0.0 {
             return Ok(c);
         }
-        let total: f32 = stages.iter().map(|(_, v, _)| *v).sum();
+        let total: f64 = stages.iter().map(|(_, v, _)| f64::from(*v)).sum();
 
         let n = stages.len();
-        let gap = self.funnel_gap;
-        let stage_h = (funnel_height - (n as f32 - 1.0) * gap) / n as f32;
+        let gap = if n > 1 {
+            self.funnel_gap.clamp(0.0, funnel_height / (n as f32 - 1.0))
+        } else {
+            0.0
+        };
+        let stage_h = ((funnel_height - (n as f32 - 1.0) * gap) / n as f32).max(0.0);
+        let min_w = self.min_width.clamp(0.0, funnel_width);
 
         let label_pos = self.series_label_position.as_deref().unwrap_or("right");
         let label_font_size = self.series.label.font.size;
@@ -180,15 +204,17 @@ impl FunnelChart {
             formatter = "{a}: {c}".to_string();
         }
         let anim_class = self.animation.as_ref().map(|_| "funnel-anim".to_string());
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
 
         for (stage_idx, (color_idx, val, name)) in stages.iter().enumerate() {
-            let top_w = (val / max_val) * funnel_width;
+            let top_w = ((f64::from(*val) / f64::from(max_val)) * f64::from(funnel_width)) as f32;
             // bottom width = next stage's width (or min_width for last stage)
             let bot_w = if stage_idx + 1 < n {
                 let next_val = stages[stage_idx + 1].1;
-                ((next_val / max_val) * funnel_width).max(self.min_width)
+                (((f64::from(next_val) / f64::from(max_val)) * f64::from(funnel_width)) as f32)
+                    .max(min_w)
             } else {
-                self.min_width
+                min_w
             };
 
             let y_top = stage_idx as f32 * (stage_h + gap);
@@ -204,7 +230,11 @@ impl FunnelChart {
             let x_right_bot = x_left_bot + bot_w;
 
             let color = get_color(&self.series.colors, *color_idx);
-            let percentage = if total > 0.0 { val / total } else { 0.0 };
+            let percentage = if total > 0.0 {
+                (f64::from(*val) / total) as f32
+            } else {
+                0.0
+            };
 
             let tooltip_text = self.tooltip.show.then(|| {
                 LabelOption {
@@ -217,12 +247,13 @@ impl FunnelChart {
                 .format()
             });
             let mut class = anim_class.clone();
-            if tooltip_text.is_some() {
+            if show_css_tip {
                 class = Some(match class {
                     Some(c) => format!("{c} ct-trigger"),
                     None => "ct-trigger".to_string(),
                 });
             }
+            let anim_style = self.animation.as_ref().map(|a| a.delay_style(stage_idx));
             c.polygon(Polygon {
                 color: Some(color),
                 fill: Some(color),
@@ -233,6 +264,7 @@ impl FunnelChart {
                     (x_left_bot, y_bot).into(),
                 ],
                 class,
+                style: anim_style.clone(),
                 title: tooltip_text.clone(),
                 dataset: vec![
                     ("series".to_string(), name.clone()),
@@ -244,7 +276,7 @@ impl FunnelChart {
 
             let mid_y = (y_top + y_bot) / 2.0;
             // Hidden hover label right after the shape (adjacent-sibling reveal).
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 c.text(Text {
                     text,
                     class: Some("ct-tip".to_string()),
@@ -308,6 +340,7 @@ impl FunnelChart {
                         x: Some(text_x),
                         y: Some(mid_y),
                         class: anim_class.clone(),
+                        style: anim_style,
                         ..Default::default()
                     });
                 }
@@ -329,6 +362,7 @@ impl FunnelChart {
                         x: Some(text_x.max(0.0)),
                         y: Some(mid_y),
                         class: anim_class.clone(),
+                        style: anim_style,
                         ..Default::default()
                     });
                 }
@@ -354,6 +388,7 @@ impl FunnelChart {
                         x: Some(text_x.max(0.0)),
                         y: Some(mid_y),
                         class: anim_class.clone(),
+                        style: anim_style,
                         ..Default::default()
                     });
                 }
@@ -364,12 +399,16 @@ impl FunnelChart {
         if let Some(ref anim) = self.animation {
             css.push_str(&format!(
                 "@keyframes funnel-fade{{from{{opacity:0}}to{{opacity:1}}}} \
-                 .funnel-anim{{animation:funnel-fade {}ms {} both}} ",
+                 .funnel-anim{{animation:funnel-fade {}ms {} both}} {}",
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {

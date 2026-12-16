@@ -139,26 +139,24 @@ impl RadarChart {
         // none. A radar chart keeps its own circle of radius 2 unless the
         // theme or this document sets `series_symbol`.
         if data.get("series_symbol").is_none() {
-            let theme_name =
-                get_string_from_value(&data, "theme").unwrap_or_else(get_default_theme_name);
-            if get_theme(&theme_name).series.symbol.is_none() {
+            let theme = super::theme::resolve_option_theme(&data)?;
+            if theme.series.symbol.is_none() {
                 r.series.symbol = None;
             }
         }
         Ok(r)
     }
-    /// Creates a radar chart with custom theme.
-    pub fn new_with_theme(
+    #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
         series_list: Vec<Series>,
         indicators: Vec<RadarIndicator>,
-        theme: &str,
+        theme: std::sync::Arc<super::theme::Theme>,
     ) -> RadarChart {
         let mut r = RadarChart {
             indicators,
             ..Default::default()
         };
         r.series_list = series_list;
-        let theme = get_theme(theme);
         let theme_symbol = theme.series.symbol.clone();
         r.base.fill_theme(theme, &mut r.y_axis_configs);
         r.series.fill = true;
@@ -167,13 +165,35 @@ impl RadarChart {
         }
         r
     }
+    /// Creates a radar chart with custom theme.
+    pub fn new_with_theme(
+        series_list: Vec<Series>,
+        indicators: Vec<RadarIndicator>,
+        theme: &str,
+    ) -> RadarChart {
+        Self::new_with_resolved_theme(series_list, indicators, get_theme(theme))
+    }
     /// Creates a radar chart with default theme.
     pub fn new(series_list: Vec<Series>, indicators: Vec<RadarIndicator>) -> RadarChart {
         RadarChart::new_with_theme(series_list, indicators, &get_default_theme_name())
     }
     /// Converts bar chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -327,10 +347,14 @@ impl RadarChart {
                 top: p.y,
                 right: cx,
                 bottom: cy,
+                ..Default::default()
             });
         }
 
+        let emit_hits = self.tooltip.show || self.tooltip.title_only;
+        let emit_css_tips = self.tooltip.show && !self.tooltip.title_only;
         let mut label_positions = vec![];
+        let mut hit_points = vec![];
         for (index, series) in self.series_list.iter().enumerate() {
             let color = get_color(&self.series.colors, series.index.unwrap_or(index));
             let mut points = vec![];
@@ -344,7 +368,21 @@ impl RadarChart {
                         &series.name,
                         &item.name,
                     );
-                    label_positions.push((p, label));
+                    label_positions.push((index, p, label));
+                }
+                if emit_hits && value.is_finite() && value != NIL_VALUE {
+                    let val_str = format_float(value);
+                    let tip = if series.name.is_empty() {
+                        format!("{}: {val_str}", item.name)
+                    } else {
+                        format!("{} ({}): {val_str}", series.name, item.name)
+                    };
+                    let dataset = vec![
+                        ("series".to_string(), series.name.clone()),
+                        ("indicator".to_string(), item.name.clone()),
+                        ("value".to_string(), val_str),
+                    ];
+                    hit_points.push((index, p, tip, dataset));
                 }
                 points.push(p);
             }
@@ -369,20 +407,20 @@ impl RadarChart {
                 symbol: Some(symbol),
                 stroke_dash_array: series.stroke_dash_array.clone(),
                 close: true,
+                class: self.animation.as_ref().map(|_| "radar-anim".to_string()),
+                style: self.animation.as_ref().map(|a| a.delay_style(index)),
                 ..Default::default()
             });
         }
-        for item in label_positions.iter() {
+        for (series_idx, point, text) in label_positions {
             let mut dx = None;
-            let text = item.1.clone();
-            let point = item.0;
             if let Ok(value) =
                 measure_text_width_family(&self.font_family, self.series.label.font.size, &text)
             {
                 dx = Some(-value.width() / 2.0);
             }
             c.text(Text {
-                text: text.clone(),
+                text,
                 dy: Some(-8.0),
                 dx,
                 font_family: Some(self.font_family.clone()),
@@ -391,11 +429,69 @@ impl RadarChart {
                 font_weight: self.series.label.font.weight.clone(),
                 x: Some(point.x),
                 y: Some(point.y),
+                class: self.animation.as_ref().map(|_| "radar-anim".to_string()),
+                style: self.animation.as_ref().map(|a| a.delay_style(series_idx)),
                 ..Default::default()
             });
         }
+        for (series_idx, p, tip, dataset) in hit_points {
+            let class = match (self.animation.is_some(), emit_css_tips) {
+                (true, true) => Some("radar-anim ct-trigger".to_string()),
+                (true, false) => Some("radar-anim".to_string()),
+                (false, true) => Some("ct-trigger".to_string()),
+                (false, false) => None,
+            };
+            let style = self.animation.as_ref().map(|a| a.delay_style(series_idx));
+            c.circle(Circle {
+                cx: p.x,
+                cy: p.y,
+                r: 5.0,
+                fill: Some(Color::transparent()),
+                stroke_width: 0.0,
+                class,
+                style,
+                title: Some(tip.clone()),
+                dataset,
+                ..Default::default()
+            });
+            if emit_css_tips {
+                c.text_unmeasured(Text {
+                    text: tip,
+                    class: Some("ct-tip".to_string()),
+                    x: Some(p.x),
+                    y: Some(p.y),
+                    dy: Some(-8.0),
+                    text_anchor: Some("middle".to_string()),
+                    font_family: Some(self.font_family.clone()),
+                    font_color: Some(self.tooltip_font_color(self.series.label.font.color)),
+                    font_size: Some(self.tooltip_font_size(self.series.label.font.size)),
+                    font_weight: self.tooltip.font.weight.clone(),
+                    ..Default::default()
+                });
+            }
+        }
 
-        Ok(c)
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes radar-in{{from{{opacity:0}}to{{opacity:1}}}}\
+                 .radar-anim{{animation:radar-in {}ms {} both}}{}",
+                anim.duration,
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
+            ));
+        }
+        if emit_css_tips {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
+            Ok(c)
+        } else {
+            Ok(c.with_style(&css))
+        }
     }
 }
 
@@ -403,11 +499,14 @@ impl RadarChart {
 /// value, a range that does not open upwards, or a value below `min` sits at
 /// the center; a value above `max` sits on the rim.
 fn indicator_radius(min: f32, max: f32, value: f32, radius: f32) -> f32 {
-    let span = max - min;
-    if span <= 0.0 || value == NIL_VALUE {
+    if !min.is_finite() || !max.is_finite() || !value.is_finite() || value == NIL_VALUE {
+        return 0.0;
+    }
+    let span = f64::from(max) - f64::from(min);
+    if !span.is_finite() || span <= 0.0 {
         0.0
     } else {
-        ((value - min) / span).clamp(0.0, 1.0) * radius
+        (((f64::from(value) - f64::from(min)) / span).clamp(0.0, 1.0) as f32) * radius
     }
 }
 
@@ -793,5 +892,52 @@ mod tests {
             "{}",
             paths[1]
         );
+    }
+
+    #[test]
+    fn radar_tooltip_title_only_and_animation() {
+        let mut chart = RadarChart::new(
+            vec![
+                Series::new("A".to_string(), vec![f32::MIN, 3000.0, 20000.0]),
+                Series::new("B".to_string(), vec![4000.0, 5000.0, 15000.0]),
+            ],
+            vec![
+                ("Sales", 6500.0).into(),
+                ("Admin", 16000.0).into(),
+                ("IT", 30000.0).into(),
+            ],
+        );
+        let plain = chart.svg().unwrap();
+        assert!(!plain.contains("<title>"));
+        assert!(!plain.contains("ct-tip"));
+        assert!(!plain.contains("radar-anim"));
+
+        // Normal hover tooltip + animation (missing NIL_VALUE skipped).
+        chart.tooltip.show = true;
+        chart.animation = Some(Default::default());
+        let svg = chart.svg().unwrap();
+        assert!(!svg.contains("A (Sales):"), "{svg}");
+        assert!(svg.contains("<title>A (Admin): 3000</title>"), "{svg}");
+        assert!(svg.contains("<title>B (Sales): 4000</title>"), "{svg}");
+        assert!(svg.contains(r#"class="radar-anim ct-trigger""#), "{svg}");
+        assert!(svg.contains(r#"class="ct-tip""#), "{svg}");
+        assert!(svg.contains(".ct-trigger:hover+.ct-tip"), "{svg}");
+        assert!(svg.contains("@keyframes radar-in"), "{svg}");
+        assert!(
+            svg.contains("@media (prefers-reduced-motion:reduce)"),
+            "{svg}"
+        );
+
+        // `title_only` emits `<title>` on hit circles without `.ct-trigger`, `.ct-tip`, or `TOOLTIP_STYLE`.
+        chart.tooltip.title_only = true;
+        let title_only_svg = chart.svg().unwrap();
+        assert!(title_only_svg.contains("<title>A (Admin): 3000</title>"));
+        assert!(!title_only_svg.contains("ct-trigger"), "{title_only_svg}");
+        assert!(!title_only_svg.contains("ct-tip"), "{title_only_svg}");
+        assert!(
+            !title_only_svg.contains(".ct-trigger:hover+.ct-tip"),
+            "{title_only_svg}"
+        );
+        assert!(title_only_svg.contains("@keyframes radar-in"));
     }
 }

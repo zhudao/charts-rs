@@ -232,8 +232,8 @@ impl StatChart {
         let data = c
             .base
             .fill_option(data, &mut c.y_axis_configs, super::schema::STAT_FIELDS)?;
-        let theme_name = get_string_from_value(&data, "theme").unwrap_or_default();
-        c.default_border_color = get_theme(&theme_name).table_border_color;
+        let theme = super::theme::resolve_option_theme(&data)?;
+        c.default_border_color = theme.table_border_color;
 
         if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
             c.items = items.iter().filter_map(stat_item_from_value).collect();
@@ -302,8 +302,26 @@ impl StatChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        if dc.default_border_color == light.table_border_color || dc.default_border_color.is_zero()
+        {
+            dc.default_border_color = dark.table_border_color;
+        }
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -343,6 +361,8 @@ impl StatChart {
         });
         let label_color = self.x_axis.font.color;
 
+        let single_card = self.items.len() == 1;
+        let anim_class = self.animation.as_ref().map(|_| "stat-anim".to_string());
         for (i, item) in self.items.iter().enumerate() {
             let row = i / cols;
             let col = i % cols;
@@ -353,6 +373,11 @@ impl StatChart {
                 top: cy,
                 ..Default::default()
             });
+            let (base_step, trend_step, spark_step) =
+                if single_card { (0, 1, 2) } else { (i, i, i) };
+            let base_style = self.animation.as_ref().map(|a| a.delay_style(base_step));
+            let trend_style = self.animation.as_ref().map(|a| a.delay_style(trend_step));
+            let spark_style = self.animation.as_ref().map(|a| a.delay_style(spark_step));
 
             let value_display = self.format_value(item);
             card.rect(Rect {
@@ -369,6 +394,8 @@ impl StatChart {
                     .tooltip
                     .show
                     .then(|| format!("{}: {}", item.label, value_display)),
+                class: anim_class.clone(),
+                style: base_style.clone(),
                 ..Default::default()
             });
 
@@ -389,6 +416,8 @@ impl StatChart {
                     x: Some(p),
                     y: Some(p + self.label_font_size / 2.0),
                     dominant_baseline: Some("central".to_string()),
+                    class: anim_class.clone(),
+                    style: base_style.clone(),
                     ..Default::default()
                 });
             }
@@ -445,6 +474,8 @@ impl StatChart {
                     x: Some(p),
                     y: Some(value_top + self.value_font_size / 2.0),
                     dominant_baseline: Some("central".to_string()),
+                    class: anim_class.clone(),
+                    style: base_style,
                     ..Default::default()
                 });
             }
@@ -499,6 +530,8 @@ impl StatChart {
                     card.polygon(Polygon {
                         fill: Some(delta_color),
                         points,
+                        class: anim_class.clone(),
+                        style: trend_style.clone(),
                         ..Default::default()
                     });
                     cursor_x += w + 4.0;
@@ -512,6 +545,8 @@ impl StatChart {
                     x: Some(cursor_x),
                     y: Some(delta_cy),
                     dominant_baseline: Some("central".to_string()),
+                    class: anim_class.clone(),
+                    style: trend_style.clone(),
                     ..Default::default()
                 });
                 let delta_w =
@@ -541,6 +576,8 @@ impl StatChart {
                         x: Some(cursor_x),
                         y: Some(delta_cy),
                         dominant_baseline: Some("central".to_string()),
+                        class: anim_class.clone(),
+                        style: trend_style,
                         ..Default::default()
                     });
                     text_right = text_right.max(cursor_x + delta_label_w + 10.0);
@@ -567,11 +604,22 @@ impl StatChart {
                             right: spark_right,
                             bottom: spark_bottom,
                         },
+                        anim_class.as_deref().zip(spark_style.as_deref()),
                     );
                 }
             }
         }
 
-        Ok(c)
+        if let Some(ref anim) = self.animation {
+            let css = format!(
+                "@keyframes stat-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .stat-anim{{animation:stat-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            );
+            Ok(c.with_style(&css))
+        } else {
+            Ok(c)
+        }
     }
 }

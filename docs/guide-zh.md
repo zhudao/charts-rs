@@ -5,12 +5,15 @@
 如何用 `charts-rs` 生成图表：两种创建方式、需要多解释几句的参数、字体与输出。所有 JSON 参数见 [JSON 参数参考](./json-zh.md)，各图表的效果见[图表一览](./gallery.md)。
 
 - [创建图表](#创建图表)：[使用 Rust](#使用-rust)、[使用 JSON](#使用-json)、[两种方式的参数对应](#rust-与-json-中的参数)、[可运行的示例](#可运行的示例)
-- [输出](#输出)：[图片](#图片)、[精简 SVG](#精简-svg)
+- [输出](#输出)：[图片](#图片)、[精简 SVG](#精简-svg)、[请求级内联主题](#请求级内联主题)、[字体转曲自包含 SVG](#字体转曲自包含-svgtext_as_paths)、[自适应深浅色 SVG](#自适应深浅色-svgdark_theme)
 - [数据与标签](#数据与标签)：[空值](#空值数据点)、[标签格式化](#标签格式化占位符)、[标签防重叠](#数据标签防重叠)、[版权声明与水印](#版权声明与水印)
 - [坐标轴](#坐标轴)：[数值轴与时间轴](#数值轴与时间轴)、[坐标轴标题](#坐标轴标题)
-- [图表](#图表)：[折线区间带](#折线区间带)、[气泡图](#气泡图)、[边际直方图](#边际直方图)、[密度等高线](#密度等高线)、[直方图](#直方图)、[极坐标柱状图](#极坐标柱状图)、[和弦图](#和弦图)、[甘特图](#甘特图)、[地图](#地图)、[流向线](#流向线)、[子弹图](#子弹图)、[指标卡](#指标卡)、[时间轴](#时间轴)、[小提琴图](#小提琴图)、[坡度图](#坡度图与端点标签)、[词云图](#词云图)、[表格中的迷你图](#表格中的迷你图)、[上下排列的图表](#上下排列的图表)、[网格布局](#网格布局)、[手绘草图模式](#手绘草图模式)、[Mermaid 图表](#mermaid-图表)、[Graphviz DOT 图表](#graphviz-dot-图表)、[统一图语言 API](#统一图语言-api)、[DBML 数据库 ER 图](#dbml-数据库-er-图)、[WaveDrom 波形与寄存器位域](#wavedrom-波形与寄存器位域)、[svgbob ASCII 框图](#svgbob-ascii-框图)、[PlantUML 子集图表](#plantuml-子集图表)、[C4 架构图](#c4-架构图)、[D2 图表](#d2-图表)、[源格式转译器](#源格式转译器)
+- [图表](#图表)：[折线区间带](#折线区间带)、[气泡图](#气泡图)、[边际直方图](#边际直方图)、[密度等高线](#密度等高线)、[直方图](#直方图)、[极坐标柱状图](#极坐标柱状图)、[和弦图](#和弦图)、[甘特图](#甘特图)、[地图](#地图)、[流向线](#流向线)、[子弹图](#子弹图)、[指标卡](#指标卡)、[时间轴](#时间轴)、[小提琴图](#小提琴图)、[岭线图](#岭线图)、[冰柱图与火焰图](#冰柱图与火焰图)、[坡度图](#坡度图与端点标签)、[韦恩图](#韦恩图)、[词云图](#词云图)、[表格中的迷你图](#表格中的迷你图)、[上下排列的图表](#上下排列的图表)、[网格布局](#网格布局)、[手绘草图模式](#手绘草图模式)、[Mermaid 图表](#mermaid-图表)、[Graphviz DOT 图表](#graphviz-dot-图表)、[统一图语言 API](#统一图语言-api)、[DBML 数据库 ER 图](#dbml-数据库-er-图)、[WaveDrom 波形与寄存器位域](#wavedrom-波形与寄存器位域)、[svgbob ASCII 框图](#svgbob-ascii-框图)、[PlantUML 子集图表](#plantuml-子集图表)、[C4 架构图](#c4-架构图)、[D2 图表](#d2-图表)、[源格式转译器](#源格式转译器)
 - [命令行](#命令行)：[Markdown 文档](#markdown-文档)
 - [字体](#字体)
+- [资源上限](#资源上限)
+- [错误码与 feature 标签](#错误码与-feature-标签)
+- [确定性输入修复](#确定性输入修复)
 
 ## 创建图表
 
@@ -18,7 +21,7 @@
 
 ```rust
 use charts_rs::{
-    BarChart, Box, SeriesCategory, THEME_GRAFANA
+    BarChart, Box, SeriesCategory, THEME_GRAFANA, svg_to_png,
 };
 let mut bar_chart = BarChart::new_with_theme(
     vec![
@@ -157,7 +160,9 @@ charts-rs = { version = "2", features = ["png"] }
 
 ```rust
 use charts_rs::{BarChart, svg_to_png_with_size, svg_to_rgba};
-let chart = BarChart::from_json(r###"{ ... }"###).unwrap();
+let chart = BarChart::from_json(
+    r###"{"series_list": [{"name": "Email", "data": [120, 132, 101]}], "x_axis_data": ["Mon", "Tue", "Wed"]}"###,
+).unwrap();
 let svg = chart.svg().unwrap();
 
 // 缩放到指定的 800×400
@@ -170,9 +175,117 @@ let png = svg_to_png_with_size(&svg, Some(800), None).unwrap();
 let (w, h, rgba) = svg_to_rgba(&svg, Some(800), None).unwrap();
 ```
 
+在多租户服务中，开启 `raster` feature 后可向 `svg_to_rgba_with`、`svg_to_png_with`、`svg_to_jpeg_with`、`svg_to_webp_with` 或 `svg_to_avif_with` 传入 [`RasterOptions`](https://docs.rs/charts-rs)（不带 `_with` 的旧入口保持 `max_pixels` 无上限以兼容现有调用方）：
+
+| `RasterOptions` 字段 | 默认值 | 说明 |
+|---|---|---|
+| `scale` | `1.0` | 在确定 `width`/`height` 后的高分屏缩放倍率（有效范围 `(0.0, 4.0]`） |
+| `width` | `None` | 缩放前可选基准像素宽度（`height` 为 `None` 时按比例缩放） |
+| `height` | `None` | 缩放前可选基准像素高度（`width` 为 `None` 时按比例缩放） |
+| `max_pixels` | `16_777_216`（`DEFAULT_MAX_RASTER_PIXELS`） | 分配像素缓冲前检查的最大 `out_width * out_height` 上限（超限报 `limit_exceeded` / `limit.max_pixels`） |
+| `background` | `None` | 光栅化前填充在 SVG 底层的可选 [`Color`](https://docs.rs/charts-rs) 背景色 |
+
+### 矢量 PDF
+
+开启 `pdf` feature（不依赖 `raster` 与 `image-encoder`）即可通过 `krilla` + `krilla-svg` 将任意图表或图语言 SVG 转换为纯矢量 PDF：
+
+```toml
+[dependencies]
+charts-rs = { version = "2", features = ["pdf"] }
+```
+
+```rust
+use charts_rs::{BarChart, PdfOptions, svg_to_pdf, svg_to_pdf_with};
+
+let chart = BarChart::from_json(
+    r###"{"series_list": [{"name": "Email", "data": [120, 132, 101]}], "x_axis_data": ["Mon", "Tue", "Wed"]}"###,
+)
+.unwrap();
+let svg = chart.svg().unwrap();
+
+let pdf = svg_to_pdf(&svg).unwrap();
+assert!(pdf.starts_with(b"%PDF-1."));
+
+let mut opts = PdfOptions::default();
+opts.scale = 0.75;
+let scaled = svg_to_pdf_with(&svg, &opts).unwrap();
+assert!(scaled.starts_with(b"%PDF-1."));
+```
+
+`svg_to_pdf_with_size(&svg, width, height)` 可按整数 pt 尺寸缩放（仅传一边时按纵横比等比计算另一边），`svg_to_pdf_with(&svg, &PdfOptions)` 支持完整的页面与序列化参数控制：
+
+| `PdfOptions` 字段 | 默认值 | 说明 |
+|---|---|---|
+| `width` | `None` | 缩放前可选基准页面宽度（单位 pt，`height` 为 `None` 时按比例缩放） |
+| `height` | `None` | 缩放前可选基准页面高度（单位 pt，`width` 为 `None` 时按比例缩放） |
+| `scale` | `1.0` | 在确定 `width`/`height` 后应用的有限正数缩放倍率 |
+| `max_page_size` | `14_400.0`（`DEFAULT_MAX_PDF_PAGE_SIZE`） | 允许的最大页面宽/高上限（单位 pt，超限报 `limit_exceeded` / `limit.max_page_size`） |
+| `background` | `None` | 绘制 SVG 前铺满整页的可选 [`Color`](https://docs.rs/charts-rs) 背景色 |
+| `embed_text` | `true` | 将文字嵌入为可选中的 PDF 字体（`true`）或转为矢量路径轮廓（`false`） |
+| `filter_scale` | `4.0` | SVG 滤镜需栅格化为位图时的采样缩放倍率 |
+| `compress` | `true` | 是否对 PDF 内容流启用 deflate 压缩 |
+
 ### 精简 SVG
 
 `chart.compact = true`（JSON `"compact": true`）会按优化器的方式输出 SVG：去掉空白、路径用相对坐标和 `h`/`v` 简写、网格线与刻度合并为单个 path、公共属性提升到分组、去掉默认值与长十六进制颜色。渲染结果不变，体积通常小 20–30%。对已有的输出可直接调用 `charts_rs::compact_svg(&svg)`。
+
+### 请求级内联主题
+
+在多租户服务端或单次自定义品牌配色场景下，不应向全局 [`add_theme`](https://docs.rs/charts-rs) 注册表写入状态：JSON 中 `"theme"` 可直接传入内联对象（可选 `"extends"` 继承某内置主题并覆写 [`Theme`](https://docs.rs/charts-rs) 的任意样式字段）。Rust 调用方可使用 `resolve_theme_value` 解析并传入 `DiagramRenderOptions.custom_theme`（`Arc<Theme>`），完全不影响全局主题列表与 `render_fingerprint()`。
+
+```rust
+use std::sync::Arc;
+use charts_rs::{
+    DiagramLanguage, DiagramRenderOptions, render_chart_from_value, render_diagram,
+    resolve_theme_value,
+};
+
+let bar_svg = render_chart_from_value(
+    "bar",
+    &serde_json::json!({
+        "theme": { "extends": "dark", "background_color": "#0f172a" },
+        "x_axis_data": ["A"],
+        "series_list": [{ "name": "S", "data": [10] }]
+    }),
+)
+.unwrap();
+assert!(bar_svg.contains("#0F172A") || bar_svg.contains("#0f172a"));
+
+let theme = Arc::new(resolve_theme_value(&serde_json::json!({
+    "extends": "dark",
+    "background_color": "#0f172a",
+    "series_colors": ["#38bdf8", "#a855f7"]
+})).unwrap());
+let mut opts = DiagramRenderOptions::default();
+opts.custom_theme = Some(theme);
+if cfg!(feature = "dot") {
+    let svg = render_diagram(DiagramLanguage::Dot, "digraph { A -> B }", &opts).unwrap();
+    assert!(svg.contains("#0F172A") || svg.contains("#0f172a"));
+}
+```
+
+### 字体转曲自包含 SVG（`text_as_paths`）
+
+在 JSON 中设置 `"text_as_paths": true`（或 Rust API 中设置 `chart.text_as_paths = true` / `DiagramRenderOptions.text_as_paths = true`），所有 32 种核心图表、`MultiChart` 与 8 种图语言都会使用已加载字体将全部 `<text>` / `<tspan>` 转换为自包含字形 `<path>`，并在外层包裹 `<g aria-label="...">` 保留无障碍文本以及旋转 `transform`、悬停提示类（`.ct-trigger` / `.ct-tip`）、`role="img"` 与 `<title>`；同时省略根元素 `font-family`，确保客户端无对应字体时也零错位渲染。
+
+### 自适应深浅色 SVG（`dark_theme`）
+
+传入 `"dark_theme": "dark"` 或仅色域覆写对象（`{"extends": "dark", "background_color": "#0b1120", ...}`，以及 Rust 侧 `DiagramRenderOptions.dark_theme` / `resolve_dark_theme_value`），可在 32 种数据图表、`MultiChart` 与全部 8 种图语言中生成含 `@media (prefers-color-scheme: dark)` CSS 规则的单份自适应 SVG。双遍渲染要求浅色与暗色主题共享完全一致的几何与 DOM 结构（`dark_theme` 内联对象中的非颜色字段会在校验阶段报错；不兼容的已注册主题会返回稳定错误码 `dark_theme_incompatible`）。请注意：`svg_to_png` 等光栅导出按 `resvg` 浅色 CSS 规则渲染；浏览器内 `@media (prefers-color-scheme: dark)` 跟随系统/浏览器深色偏好，而不跟随站点内手动明暗开关。
+
+### 悬停提示（`tooltip_show`）
+
+在 JSON 中设置 `"tooltip_show": true`（或在 Rust 中设置 `chart.tooltip.show = true` / `DiagramRenderOptions.tooltip_show = true`），即可在零脚本情况下输出悬停与无障碍提示：
+
+- 32 种核心数据图表中，30 种（含 `lines`）会在 `"tooltip_show": true` 时生成纯 CSS 触发器（`.ct-trigger`）、无障碍 `<title>` 与相邻 `.ct-tip` 悬停文本标签（支持 `tooltip_font_size`、`tooltip_font_color`、`tooltip_font_weight` 样式配置；`lines` 中非空 `name` 的流向箭头在关闭 `tooltip_show` 时仍保留 `<title>`）。其余两种中，`stat` 在开启 `tooltip_show` 时仅为卡片矩形写入原生 `<title>`（无 `.ct-tip`），`table` 不支持 `tooltip_show`。
+- 全部 **8 种图语言**（`mermaid`、`dot`、`dbml`、`wavedrom`、`svgbob`、`plantuml`、`c4`、`d2`）都会为节点、容器及带标签边写入原生 `<title>` 提示（不渲染浮动 `.ct-tip` 文本框，且开启 `allow_links` 时不会在 `<a>` 内重复写入 `<title>`）。
+
+### 入场动画（`animation`）
+
+传入 `"animation": true` 或对象 `{"duration_ms": 600, "stagger_ms": 30, "easing": "ease-out"}`（同时向后兼容 `duration` / `delay` 旧键名），即可在全部 32 种核心图表、`MultiChart`（未显式设置或关闭的子图自动继承）与全部 8 种图语言上启用纯 CSS `@keyframes` 入场动画：
+
+- 折线图按精确几何弧长生成描边 `@keyframes`（无静态 `stroke-dashoffset`），柱状图/瀑布图/子弹图自基线生长，其余图表与图语言按拓扑层级、树深度或时间顺序交错淡入（累计交错上限 `1200` ms）。
+- 启用动画时会自动注入 `@media (prefers-reduced-motion:reduce){*{animation:none!important}}` 无障碍降级规则。
+- 所有静止属性均保持末帧完整状态，`svg_to_png` / `svg_to_rgba` 光栅化输出与关闭动画时逐像素完全一致。
 
 ## 数据与标签
 
@@ -632,6 +745,56 @@ assert!(svg.contains("<polygon"));
 
 可通过 `"inner_box_show": false` 关闭内部 IQR 箱体与中位数圆点，或通过 `"bandwidth"` 手动指定核密度带宽（覆盖 Silverman 经验法则）。
 
+### 岭线图
+
+在 `BoxPlotChart` 上设置 `"box_style": "ridgeline"`（Rust 中使用 `BoxPlotStyle::Ridgeline`）即可将多组一维核密度曲线沿水平数值轴逐行叠放，`ridgeline_overlap`（`0.0..=1.0`，默认 `0.5`）控制峰高交叠程度：
+
+<p align="center">
+  <img src="../asset/image/box-plot-ridgeline.png" width="75%" alt="服务延迟岭线图">
+</p>
+
+```rust
+use charts_rs::{BoxPlotChart, BoxPlotStyle, ViolinSeries};
+
+let mut chart = BoxPlotChart::new_violin(
+    vec![
+        ViolinSeries::new("Gateway", vec![vec![10.0, 12.0, 14.0, 16.0, 19.0]]),
+        ViolinSeries::new("Checkout", vec![vec![24.0, 28.0, 31.0, 35.0, 42.0]]),
+    ],
+    vec!["Latency".to_string()],
+);
+chart.box_style = BoxPlotStyle::Ridgeline;
+chart.ridgeline_overlap = 0.55;
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<polygon"));
+```
+
+### 冰柱图与火焰图
+
+在 `SunburstChart` 中设置 `"layout": "icicle"` 可切换为矩形分层布局（默认 `"icicle_orient": "top_down"` 自顶向下，设为 `"bottom_up"` 即经典自底向上火焰图），支持传入结构化 `series_data` 或直接传入 `perf` / `inferno` 的 `folded` 栈文本：
+
+<p align="center">
+  <img src="../asset/image/sunburst-icicle.png" width="49%" alt="自顶向下冰柱图">
+  <img src="../asset/image/sunburst-flame.png" width="49%" alt="folded 栈文本生成的自底向上火焰图">
+</p>
+
+```rust
+use charts_rs::{IcicleOrient, SunburstChart, SunburstLayout};
+
+let chart = SunburstChart::from_json(
+    r#"{
+        "layout": "icicle",
+        "icicle_orient": "bottom_up",
+        "folded": "main;parse_json 120\nmain;render_svg 180"
+    }"#,
+)
+.unwrap();
+assert_eq!(chart.layout, SunburstLayout::Icicle);
+assert_eq!(chart.icicle_orient, IcicleOrient::BottomUp);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<rect"));
+```
+
 ### 坡度图与端点标签
 
 在 `LineChart` 上设置 `"end_label": "both"`（或 `"end"` / `"start"`），可在折线起点和/或终点旁直接标注系列名与数值，将两期折线转换为坡度图（Slope Chart），并自动进行纵向避让：
@@ -657,6 +820,35 @@ chart.legend.show = Some(false);
 let svg = chart.svg().unwrap();
 assert!(svg.contains("PostgreSQL 49%"));
 ```
+
+### 韦恩图
+
+`VennChart` 按 `venn.js` 的 `{sets, value}` 格式绘制 1–3 个集合及交集的比例面积（默认）或等半径重叠圆：
+
+<p align="center">
+  <img src="../asset/image/venn.png" width="75%" alt="按平台划分的活跃用户韦恩图">
+</p>
+
+```rust
+use charts_rs::{VennChart, VennData};
+
+let mut chart = VennChart::new(vec![
+    VennData::from((vec!["Web"], 48.0)),
+    (vec!["Mobile"], 38.0).into(),
+    (vec!["CLI"], 24.0).into(),
+    (vec!["Web", "Mobile"], 16.0).into(),
+    (vec!["Web", "CLI"], 9.0).into(),
+    (vec!["Mobile", "CLI"], 6.0).into(),
+    (vec!["Web", "Mobile", "CLI"], 3.0).into(),
+]);
+chart.title.text = "Active Users by Platform (k)".to_string();
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<circle"));
+```
+
+- 将 `"proportional"` 设为 `false` 可改用等半径经典韦恩布局。
+- 支持 `fill_opacity`、`stroke_width`、`label_show`、单区域 `label` / `color` 与 `value_formatter`（`{c}` / `{t}`）。
+- 传入 4 个及以上不同集合名称时会返回 `out_of_range` 校验错误，并建议改用 `"table"` 或 `"heatmap"`。
 
 ### 词云图
 
@@ -781,7 +973,7 @@ assert!(svg.starts_with("<svg"));
 
 ### Mermaid 图表
 
-在 `Cargo.toml` 中开启可选 feature `mermaid`，即可无浏览器纯 Rust 渲染 Mermaid 图表（支持 `flowchart` / `graph`、`sequenceDiagram`、`stateDiagram` / `stateDiagram-v2`、`classDiagram` / `classDiagram-v2`、`erDiagram`、`mindmap`、`quadrantChart`、`pie`、`gantt`、`sankey-beta`、`xychart-beta`、`radar-beta` / `radar`、`treemap-beta` / `treemap`、`timeline`、`packet-beta` / `packet`、`kanban`、`gitGraph`、`block-beta` / `block` 与 `architecture-beta` / `architecture`）：
+在 `Cargo.toml` 中开启可选 feature `mermaid`，即可无浏览器纯 Rust 渲染全部 21 类 Mermaid 图种（`flowchart` / `graph`、`sequenceDiagram`、`stateDiagram-v2` / `stateDiagram`、`classDiagram` / `classDiagram-v2`、`erDiagram`、`mindmap`、`quadrantChart`、`pie`、`gantt`、`sankey-beta` / `sankey`、`xychart-beta` / `xychart`、`radar-beta` / `radar`、`treemap-beta` / `treemap`、`timeline`、`packet-beta` / `packet`、`kanban`、`gitGraph`、`block-beta` / `block`、`architecture-beta` / `architecture`、`journey` 与 `requirementDiagram`——同时开启 `c4` feature 时还支持 `C4Context`..`C4Deployment`）：
 
 ```toml
 [dependencies]
@@ -824,8 +1016,8 @@ chart.width = 720.0;
 let _themed_svg = chart.svg().unwrap();
 ```
 
-- **自适应尺寸与缩放**：`flowchart`、`sequenceDiagram`、`stateDiagram`、`classDiagram`、`erDiagram`、`mindmap`、`packet-beta`、`kanban`、`gitGraph`、`block-beta` 与 `architecture-beta` 在 `width`/`height` 为 `0` 时按内容自适应大小；显式设置宽高时通过 `viewBox` 等比缩放。
-- **语法校验与诊断**：`mermaid_validate(source)` 覆盖全部 19 类图表的预处理、语法与语义校验（如 Sankey 环检测、Pie 全零值校验），出错时返回带行号及拼写提示的 `Error::Mermaid`（如 `stateDiagram-v3` 提示 `stateDiagram-v2`，flowchart 中误用 `->>` 提示改用 `-->`）。
+- **自适应尺寸与缩放**：`flowchart`、`sequenceDiagram`、`stateDiagram`、`classDiagram`、`erDiagram`、`mindmap`、`packet-beta`、`kanban`、`gitGraph`、`block-beta`、`architecture-beta`、`journey` 与 `requirementDiagram` 在 `width`/`height` 为 `0` 时按内容自适应大小；显式设置宽高时通过 `viewBox` 等比缩放。
+- **语法校验与诊断**：`mermaid_validate(source)` 覆盖全部 21 类图表的预处理、语法与语义校验（如 Sankey 环检测、Pie 全零值校验），出错时返回带行号及拼写提示的 `Error::Mermaid`（如 `stateDiagram-v3` 提示 `stateDiagram-v2`，flowchart 中误用 `->>` 提示改用 `-->`）。
 - **Frontmatter 与 `%%{init}%%` 配置透传**：支持 `title`、`config.theme`（`base` / `default` / `neutral` / `dark` / `forest`）、`config.themeVariables`（`primaryColor`、`primaryTextColor`、`primaryBorderColor`、`secondaryColor`、`tertiaryColor`、`lineColor`、`textColor`、`titleColor`、`background`、`darkMode`、`clusterBkg`、`clusterBorder`、`edgeLabelBackground`、`noteBkgColor`、`noteBorderColor`、`noteTextColor` 以及 `pie1`–`pie12`、`git0`–`git7`、`cScale0`–`cScale11`、`actor*`、`quadrant*`）、`config.fontFamily`、`config.fontSize`、`config.look`（`handDrawn` / `classic`）、`config.handDrawnSeed`、`config.flowchart.{curve, nodeSpacing, rankSpacing}`（`basis` / `linear` / `step`）、`config.sequence.{mirrorActors, showSequenceNumbers}` 与 `config.xyChart.showLegend`。使用 `theme: base` 或仅设置 `primaryColor` 时，系统会自动推导边框、标题栏、子图底色以及符合对比度的节点文字颜色；Rust (`chart.theme_variables`) 与 JSON (`"theme_variables"`) 显式传入的选项优先级高于源码配置。
 - **连线路由**：flowchart、state、class 和 ER 的连线默认是带圆角的正交折线，从节点朝向布局方向的那一侧出入，并在平直的边上均匀分布。flowchart 写 `curve: basis` 时改为平滑曲线（仍然垂直离开节点）；`curve: linear` 保持中心到中心的直线；`curve: step` 等同于默认的正交折线。
 - **子图方向**：在 flowchart 的 `subgraph` 内写 `direction TB|BT|LR|RL`，该子图会按自己的方向独立布局，再作为一个整体放进外层（支持嵌套）。与 Mermaid 一致：如果有边把子图内部节点连到外部，子图方向会被忽略；连到子图本身的边不受影响。
@@ -1114,10 +1306,10 @@ charts-rs --check docs/*.mmd
 
 运行 `charts-rs --help` 查看完整参数列表（`-i`/`--input`、`-o`/`--output`、`-e`/`--outputFormat`、`--type`、`--language`、`--source-format`、`--check`、`-t`/`--theme`、`-w`/`--width`、`-H`/`--height`、`-b`/`--backgroundColor`、`-s`/`--scale`、`-c`/`--configFile`、`--font`、`--font-family`、`-q`/`--quiet`、`--list-types`、`--list-languages`、`--list-themes`）。
 
-- **输入与输出识别**：`.mmd`/`.mermaid` 识别为 Mermaid，`.dot`/`.gv` 识别为 Graphviz DOT，`.dbml` 识别为 DBML，`.puml`/`.plantuml`/`.iuml`/`.pu` 识别为 PlantUML，`.dsl`/`.c4` 识别为 C4，`.d2` 识别为 D2，`.bob`/`.svgbob` 识别为 svgbob，`.json` 识别为 JSON（未含 `"type"` 字段时用 `--type` 指定；WaveDrom JSON 文件需显式传 `--language wavedrom`）；`--source-format <fmt>` 可将 `sql_ddl`、`markdown_outline`、`json`、`open_api`、`json_schema`、`graphql_sdl`、`protobuf`、`cargo_metadata`、`go_mod_graph`、`package_lock` 转译后再渲染；stdin（`-`）与其他扩展名在去除前导空白与注释后，以 `{` 开头按 JSON 解析，以 `[strict] digraph` 或 `[strict] graph [id]? {` 开头按 DOT 解析，否则按 Mermaid 解析（显式 `--language` 时优先）。未传 `-o` 时，文件输出到 `<input>.<ext>`（如 `flow.mmd.svg`），stdin 输出到 stdout。输出格式优先取 `-e`，其次取 `-o` 扩展名（`.svg`、`.png`、`.jpg`/`.jpeg`、`.webp`、`.avif`）。
+- **输入与输出识别**：`.mmd`/`.mermaid` 识别为 Mermaid，`.dot`/`.gv` 识别为 Graphviz DOT，`.dbml` 识别为 DBML，`.wavedrom` 识别为 WaveDrom，`.puml`/`.plantuml`/`.iuml`/`.pu` 识别为 PlantUML，`.dsl`/`.c4` 识别为 C4，`.d2` 识别为 D2，`.bob`/`.svgbob` 识别为 svgbob，`.json` 识别为 JSON（未含 `"type"` 字段时用 `--type` 指定；WaveDrom `.json` 文件需显式传 `--language wavedrom`）；`--source-format <fmt>` 可将 `sql_ddl`、`markdown_outline`、`json`、`open_api`、`json_schema`、`graphql_sdl`、`protobuf`、`cargo_metadata`、`go_mod_graph`、`package_lock` 转译后再渲染；stdin（`-`）与其他扩展名在去除前导空白与注释后，以 `{` 开头按 JSON 解析，以 `[strict] digraph` 或 `[strict] graph [id]? {` 开头按 DOT 解析，否则按 Mermaid 解析（显式 `--language` 时优先）。未传 `-o` 时，文件输出到 `<input>.<ext>`（如 `flow.mmd.svg`），stdin 输出到 stdout。输出格式优先取 `-e`，其次取 `-o` 扩展名（`.svg`、`.pdf`、`.png`、`.jpg`/`.jpeg`、`.webp`、`.avif`）。
 - **配置优先级**：`-c` 配置文件 < 输入文档 < 命令行参数。命令行覆盖项（`-t`、`-w`、`-H`、`-b`/`--backgroundColor`、`--font-family`）同时适用于全部数据图表与 8 种图语言。
 - **退出码**：`0` 成功，`1` 输入无效 / 校验失败 / 渲染或读写错误，`2` 参数用法错误。
-- **与 `mmdc` 的差异**：`-t`/`--theme` 使用 `charts-rs` 主题名（`--list-themes` 查看），其中 `default` 会自动映射为 `light`；`-c` 接收 `charts-rs` 图表 JSON 选项而非 Mermaid JS 配置（Mermaid 配置请在源码中使用 YAML frontmatter 或 `%%{init}%%`）；暂不包含 `--watch`、预编译二进制 / Homebrew / Docker、`-C` CSS、`-p` puppeteer 配置与 PDF 输出。
+- **与 `mmdc` 的差异**：`-t`/`--theme` 使用 `charts-rs` 主题名（`--list-themes` 查看），其中 `default` 会自动映射为 `light`；`-c` 接收 `charts-rs` 图表 JSON 选项而非 Mermaid JS 配置（Mermaid 配置请在源码中使用 YAML frontmatter 或 `%%{init}%%`）；暂不包含 `--watch`、预编译二进制 / Homebrew / Docker、`-C` CSS 与 `-p` puppeteer 配置；支持 `-o out.pdf` / `-e pdf` 导出矢量 PDF（`-s` 按比例缩放页面尺寸）以及 Markdown 外链模式 `-e pdf`。
 
 ### Markdown 文档
 
@@ -1162,21 +1354,109 @@ assert!(out.markdown.contains("<svg"));
 ## 字体
 
 ```rust
+use charts_rs::{DEFAULT_FONT_DATA, add_font_buffers, add_font_files, add_fonts};
+
 // 直接从磁盘读取并移交所有权（零额外拷贝）：
 add_font_files(["path/to/Regular.otf", "path/to/Bold.otf"]).unwrap();
 
 // 或把已读出的 Vec<u8> 直接移交：
-let buf = fs::read(file).unwrap();
+let buf = std::fs::read("path/to/font.ttf").unwrap();
 add_font_buffers([buf]).unwrap();
 
 // 也支持传入切片借用（例如静态嵌入的字节）：
-add_fonts(&[&bytes]).unwrap();
+add_fonts(&[DEFAULT_FONT_DATA]).unwrap();
 ```
 
-字体按其字体族名称注册，并且包含各种语言的名称：`"font_family": "PingFang SC"` 与 `"苹方-简"` 是同一个字体。字体集合（`.ttc`）中的每个字体都会注册，文字宽度按该字体族的常规体测量。`get_font_families()` 可列出全部名称。字体注册内部按字节内容幂等去重，重复传入相同字体不会多占内存，且光栅化（`raster` feature / `svg_to_rgba`）通过 `Arc` 共享同一份底层字节。
+字体按其字体族名称注册，并且包含各种语言的名称：`"font_family": "PingFang SC"` 与 `"苹方-简"` 是同一个字体。字体集合（`.ttc`）中的每个字体都会注册，文字宽度按该字体族的常规体测量。`get_font_families()` 可列出全部名称。字体注册内部按字节内容幂等去重，重复传入相同字体不会多占内存，且光栅化（`raster` feature / `svg_to_rgba`）与矢量 PDF 导出（`pdf` feature / `svg_to_pdf`）均通过 `Arc` 共享同一份底层字节。
 
 未注册的 `font_family` 仍会写入 SVG（由查看器解析），但文字宽度按默认字体测量。
 
 字体只保留原始字节，字形在测量文字时按需读取，因此加载大体积的中文字体也只占用字体文件本身大小的内存。
 
 **HTTP / MCP 服务端部署提示：** 如果需要渲染包含中文、日文或韩文字符的图表，请在服务启动时用 `add_font_files` / `add_font_buffers` 预加载对应字体，并用 `get_font_families()` 向客户端暴露可用字体列表；若服务自己做位图编码（如量化 PNG、WebP、AVIF），直接开启 `raster` 调用 `svg_to_rgba` 即可复用同一份字体内存；否则文字宽度测量会回退到 `Roboto` 导致排版偏差，光栅图导出（如 PNG）也可能缺字。
+
+## 资源上限
+
+在多租户 HTTP API 或云端 MCP 服务中渲染不受信任的 JSON、图语言源码或结构化源文件时，请向 `RenderLimits` 传入受限入口（`validate_chart_json_with_limits`、`render_chart_from_json_with_limits`、`render_chart_from_value_with_limits`、`validate_diagram_with_limits`、`render_diagram_with_limits`、`convert_source_with_limits`、`convert_and_render_source_with_limits`），光栅导出则调用接收 `RasterOptions` 的 `svg_to_*_with`，矢量 PDF 导出则传入 `PdfOptions` 至 `svg_to_pdf_with`。
+
+不带 `_with_limits` / `_with` 的既有入口（`render_chart_from_json`、`render_diagram`、`convert_source`、`<Chart>::svg`、`svg_to_png`）刻意保留各后端原有的 legacy 上限，绝不收紧既有调用方。
+
+### 默认值与映射规则
+
+| 字段 | 默认值 | 约束内容 |
+|---|---|---|
+| `max_json_bytes` | `1 MiB`（`1_048_576`） | JSON 图表请求体与 JSON 类 `sources`（`json`、`open_api`、`json_schema`、`cargo_metadata`、`package_lock`） |
+| `max_canvas_side` | `8192.0` | 图表或图语言画布 `width` / `height` 像素边长 |
+| `max_data_points` | `100_000` | JSON 数组总元素数（同时约束 `apply_stack_percent` 堆叠数组上界） |
+| `max_*_source` | `64 KiB`（`65_536`） | 内嵌在 JSON `mermaid` / `dot` / `dbml` / `wavedrom` / `svgbob` / `c4` / `plantuml` / `d2` 图表中的 `source` 字符串字节长度 |
+| `max_diagram_source` | `64 KiB`（`65_536`） | `validate_diagram_with_limits` / `render_diagram_with_limits` 源码与文本型 `sources`（`sql_ddl`、`markdown_outline`、`graphql_sdl`、`protobuf`、`go_mod_graph`） |
+| `max_nodes` | `2_000` | 节点 / 参与者 / 实体 / 块 / 任务 / 树节点 / 词云词条 / 直方图分箱 / 栅格单元格倍率预算（`multi` 多子图累计；预测量不重复计数） |
+| `max_edges` | `8_000` | 边 / 状态转移 / 类关系 / 外键引用 / DBML 列与 Ref / svgbob 非边框连线（`multi` 多子图累计） |
+| `max_nesting_depth` | `64` | 递归 JSON 树、容器、`subgraph`、复合状态、C4 边界、信号组、JSON5 与 DDL/SDL/Proto 嵌套层级 |
+| `max_layout_work` | `2_000_000` | 纯确定性整数工作量预算（严禁读系统时钟）：优化迭代型引擎提前收敛正常出图；构造型计算（KDE / `chord` / `svgbob`）超限返回 `limit_exceeded` |
+| `max_svg_bytes` | `16 MiB`（`16_777_216`） | `_with_limits` 渲染器输出 SVG 字符串的最大字节数 |
+
+各后端具体映射与超限行为（详见英文指南 [Resource limits](./guide.md#resource-limits)）：
+
+- **数据图与 `MultiChart`**：`graph`/`sankey`/`chord`/`tree`/`treemap`/`sunburst`（含 `series_data` 与 `folded` 栈行数/合并节点数）/`word_cloud`/`venn`/`histogram` 按结构元素计入 `max_nodes` / `max_edges` / `max_nesting_depth`；`force`、`sankey` / `venn` 松弛与词云螺旋碰撞在耗尽 `max_layout_work` 时确定性提前停止并出图；`scatter` 二维 KDE、`box_plot` 一维小提琴与岭线 KDE 及 `chord` 布局超限返回 `limit_exceeded`（`limit.max_layout_work`）。`MultiChart` 的测量预跑会自动回滚节点/边计数只保留工作量消耗，并跨子图累计总结构预算。
+- **10 种 `sources` 转译器**：按实际包/表/类型/模块/大纲节点/JSON 节点计入 `max_nodes` / `max_edges` / `max_nesting_depth`；`convert_and_render_source_with_limits` 在“转译阶段”与“图渲染阶段”使用独立计数范围，不重复扣减同一张图。
+- **8 种图语言**：`mermaid`（含全部 21 类图种与 C4）、`dot`、`plantuml`（全 7 个子解析器与 C4）、`dbml`、`c4`、`d2`、`wavedrom`（`signal` 通道与 `reg` 位域，且要求 `lanes * cycles <= max_nodes * 16`）、`svgbob`（图形与非边框连线，`rows * cols <= max_nodes * 40` 且栅格扫描/提取受 `max_layout_work` 构造预算保护）。`sugiyama`、`force`、`architecture` 端口布线与 `block` Hanan 绕障均在 `max_layout_work` 耗尽后确定性退化出图，不报错且两次输出逐字节一致。
+
+## 错误码与 feature 标签
+
+`charts-rs` 将机器可读的错误码（`ValidationIssue::code`、`DiagramIssue::code`、`Error::code()`）与子集外构造 / 资源上限 `feature` 标签（`ValidationIssue::feature`、`DiagramIssue::feature`）作为面向托管服务与云端 MCP 的 semver 公共契约：
+
+- 新增错误码或 `feature` 标签属于 **minor** 兼容变更；
+- 删除或改名已有错误码或 `feature` 标签属于 **major** 破坏性变更；
+- 当某项不支持语法在后续版本实现后，对应标签会设置 `retired_in` 并继续保留在 `feature_tags()` 注册表中，永不删除。
+
+通过 `error_codes()` 与 `feature_tags()` 可在运行时获取完整登记表，全量条目与英文文档 [guide.md](./guide.md#error-codes-and-feature-tags) 一致：
+
+- **错误码分类**：`core`（`params`、`json`、`font_not_found`、`parse_font`、`io`、`dark_theme_incompatible`）、`validation`（JSON Schema 校验与各图语言 `*_syntax`、`limit_exceeded` 等）、`diagram`（`feature_disabled`、`language_mismatch`、`syntax_error`、`unsupported_syntax`、`legacy_activity_unsupported`、`unsafe_include`、`unsafe_import`、`nesting_limit`、`grid_too_large` 等）、`raster`（`image_size`、`image_raw`、`svg_parse`、`image_encode`）、`pdf`（`pdf_encode`）与 `source`（`invalid_json`、`yaml_unsupported`、`invalid_openapi`、`no_tables` 等共 77 个）。
+- **已登记的 `feature` 标签域**：`limit.*`（`max_json_bytes`、`max_canvas_side`、`max_data_points`、`max_source_bytes`、`max_nodes`、`max_page_size`、`max_edges`、`max_nesting_depth`、`max_layout_work`、`max_svg_bytes`、`max_pixels`）、`chart.*`（`unknown_type`、`feature_disabled`）、`mermaid.*`（`zenuml`、`c4_disabled`、`unsupported_syntax`，另含已随 v2.8.0 实现保留的历史标签 `journey` 与 `requirement_diagram`）、`plantuml.*`（`legacy_activity`、`timing`、`salt`、`nwdiag`、`archimate`、`ditaa_dot`、`ebnf_regex`、`json_yaml`、`preprocessor_define`、`unsafe_include`、`ignored_skinparam`、`unsupported_syntax`）、`d2.*`、`c4.*`、`dbml.*`、`wavedrom.*`、`dot.*`、`svgbob.*`，以及源格式域 `open_api.*`（`yaml_input`）、`sql_ddl.*`（`unsupported_syntax`）、`graphql_sdl.*`（`unsupported_syntax`）、`protobuf.*`（`unsupported_syntax`）。
+
+完整条目明细见英文指南 [Error codes and feature tags](./guide.md#error-codes-and-feature-tags)。
+
+## 确定性输入修复
+
+默认渲染与校验入口**绝不静默改写**输入；托管 API 或上层调用方可通过 [`repair_chart_json`](https://docs.rs/charts-rs)（`repair_chart_json_with_limits`、`repair_chart_json_with_options`）与 [`repair_diagram`](https://docs.rs/charts-rs)（`repair_diagram_with_limits`）显式启用确定性纠偏，并向模型返回 `applied_fixes` 与 `remaining`：
+
+- **JSON 白名单修复**：唯一候选且编辑距离 `<= 2` 的拼写纠错（跳过平局/冲突，fix code `rename_field`）、严格数值字符串转换（拒绝千分位逗号/`NaN`/`inf` 并保护表格文本格与日期串，`number_from_string`）、`"true"`/`"false"` 转布尔（`bool_from_string`）、枚举/内置主题/子图类型大小写归一（`normalize_enum_case`）、3/4/6/8 位裸 Hex 颜色补 `#`（`prepend_color_hash`），并支持 `multi` 与内联 `theme` 递归以及图语言 `"source"` 联动修复。
+- **图语言源码修复**：剥离前导 UTF-8 BOM（`strip_bom`）、CRLF/CR 统一为 LF（`normalize_crlf`），以及在匹配语言标签且不含内部闭围栏冲突时安全剥离最外层 Markdown 围栏（`strip_markdown_fence`）。
+
+```rust
+use charts_rs::{
+    DiagramLanguage, RenderLimits, render_chart_from_value_with_limits,
+    render_diagram_with_limits, repair_chart_json_with_limits,
+    repair_diagram_with_limits,
+};
+
+let limits = RenderLimits::default();
+let broken_json = serde_json::json!({
+    "theme": "Dark",
+    "widht": "480",
+    "background_color": "0f172a",
+    "title_align": "Left",
+    "x_axis_data": ["A", "B"],
+    "series_list": [{"name": "S", "lable_show": "true", "data": ["10", "20"]}]
+});
+let json_outcome = repair_chart_json_with_limits("bar", &broken_json, &limits).unwrap();
+assert!(json_outcome.remaining.is_empty());
+assert!(!json_outcome.applied_fixes.is_empty());
+let svg = render_chart_from_value_with_limits("bar", &json_outcome.value, &limits).unwrap();
+assert!(svg.starts_with("<svg"));
+
+let fenced = "\u{feff}```mermaid\r\nflowchart LR\r\n  A --> B\r\n```";
+let diag_outcome = repair_diagram_with_limits(DiagramLanguage::Mermaid, fenced, &limits);
+if cfg!(feature = "mermaid") {
+    assert!(diag_outcome.remaining.is_empty());
+    let d_svg = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        &diag_outcome.source,
+        &Default::default(),
+        &limits,
+    )
+    .unwrap();
+    assert!(d_svg.starts_with("<svg"));
+}
+```

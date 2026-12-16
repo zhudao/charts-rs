@@ -29,8 +29,9 @@ use super::component::*;
 use super::font::text_ellipsis;
 use super::measure_text_width_family;
 use super::params::*;
+use super::path::{smooth_path_length, straight_path_length};
 use super::schema;
-use super::theme::{DEFAULT_Y_AXIS_WIDTH, Theme, get_theme, list_theme_name};
+use super::theme::{DEFAULT_Y_AXIS_WIDTH, Theme, list_theme_name};
 use super::util::*;
 use super::x_axis::ContinuousX;
 
@@ -63,6 +64,13 @@ pub struct ChartBase {
     /// lines, shared attributes hoisted, defaults dropped. Renders the same
     /// and is typically 20–30% smaller; see [`compact_svg`](crate::compact_svg).
     pub compact: bool,
+    /// Convert every `<text>` element into self-contained glyph outline
+    /// `<path>` elements (wrapped in `<g aria-label="...">`) using loaded fonts.
+    pub text_as_paths: bool,
+    /// Optional dark-mode theme for adaptive SVGs emitted with
+    /// `@media (prefers-color-scheme: dark)` CSS overrides.
+    pub dark_theme: Option<Arc<Theme>>,
+    pub(crate) applied_theme: Option<Arc<Theme>>,
     /// Text shown in the middle of the plot when there is no data to draw
     /// (every series is empty); nothing is shown when unset.
     pub empty_text: Option<String>,
@@ -71,10 +79,10 @@ pub struct ChartBase {
     pub stack_percent: bool,
     /// Hides the y axis entirely (charts without a y axis ignore this).
     pub y_axis_hidden: bool,
-    /// SVG animation (duration/easing/stagger delay) for the chart types that
-    /// support it (bar, horizontal bar, line, pie, funnel, sunburst, treemap,
-    /// sankey, histogram, polar bar, chord).
+    /// SVG animation (duration/easing/stagger delay) across chart types
+    /// and diagram languages.
     pub animation: Option<AnimationConfig>,
+    pub(crate) explicit_animation: bool,
 
     /// Optional hand-drawn / Excalidraw-style sketch rendering configuration.
     pub sketch: Option<SketchConfig>,
@@ -448,6 +456,7 @@ impl ChartBase {
     /// threaded in by reference; callers pass disjoint fields of the same
     /// chart, e.g. `c.base.fill_theme(theme, &mut c.y_axis_configs)`.
     pub(crate) fn fill_theme(&mut self, t: Arc<Theme>, y_axis_configs: &mut Vec<YAxisConfig>) {
+        self.applied_theme = Some(Arc::clone(&t));
         self.font_family = t.font_family.clone();
         self.margin = t.margin;
         self.width = t.width;
@@ -473,6 +482,100 @@ impl ChartBase {
                 self.series.stroke_width,
                 Some(self.background_color),
             ));
+        }
+    }
+    /// Returns the chart's light theme (its `applied_theme`, or the current
+    /// default theme).
+    pub(crate) fn resolved_light_theme(&self) -> Arc<Theme> {
+        self.applied_theme
+            .clone()
+            .unwrap_or_else(|| super::theme::get_theme(&super::theme::get_default_theme_name()))
+    }
+    /// Applies color/polarity differences between `light` and `dark` to fields
+    /// that have not been customized away from `light` defaults.
+    pub(crate) fn apply_dark_theme_delta(
+        &mut self,
+        y_axis_configs: &mut [YAxisConfig],
+        light: &Theme,
+        dark: &Arc<Theme>,
+    ) {
+        self.applied_theme = Some(Arc::clone(dark));
+        self.is_light = dark.is_light;
+        if self.background_color == light.background_color {
+            self.background_color = dark.background_color;
+        }
+        if self.title.font.color == light.title.font.color {
+            self.title.font.color = dark.title.font.color;
+        }
+        if self.sub_title.font.color == light.sub_title.font.color {
+            self.sub_title.font.color = dark.sub_title.font.color;
+        }
+        if self.legend.font.color == light.legend.font.color {
+            self.legend.font.color = dark.legend.font.color;
+        }
+        if self.x_axis.font.color == light.x_axis.font.color {
+            self.x_axis.font.color = dark.x_axis.font.color;
+        }
+        if self.x_axis.stroke_color == light.x_axis.stroke_color {
+            self.x_axis.stroke_color = dark.x_axis.stroke_color;
+        }
+        for ax in y_axis_configs.iter_mut() {
+            if ax.font.color == light.y_axis.font.color {
+                ax.font.color = dark.y_axis.font.color;
+            }
+            if ax.stroke_color == light.y_axis.stroke_color {
+                ax.stroke_color = dark.y_axis.stroke_color;
+            }
+        }
+        if self.grid.stroke_color == light.grid.stroke_color {
+            self.grid.stroke_color = dark.grid.stroke_color;
+        }
+        if self.series.colors == light.series.colors {
+            self.series.colors = dark.series.colors.clone();
+        }
+        if self.series.label.font.color == light.series.label.font.color {
+            self.series.label.font.color = dark.series.label.font.color;
+        }
+        let light_sym_fill = match &light.series.symbol {
+            Some(
+                Symbol::Circle(_, f)
+                | Symbol::Rect(_, f)
+                | Symbol::Triangle(_, f)
+                | Symbol::Diamond(_, f),
+            ) => *f,
+            None => Some(light.background_color),
+            Some(Symbol::None) => None,
+        };
+        let dark_sym_fill = match &dark.series.symbol {
+            Some(
+                Symbol::Circle(_, f)
+                | Symbol::Rect(_, f)
+                | Symbol::Triangle(_, f)
+                | Symbol::Diamond(_, f),
+            ) => *f,
+            None => Some(dark.background_color),
+            Some(Symbol::None) => None,
+        };
+        if let Some(
+            Symbol::Circle(_, fill)
+            | Symbol::Rect(_, fill)
+            | Symbol::Triangle(_, fill)
+            | Symbol::Diamond(_, fill),
+        ) = self.series.symbol.as_mut()
+            && *fill == light_sym_fill
+        {
+            *fill = dark_sym_fill;
+        }
+        if self.texts.len() == light.texts.len() {
+            for (dst, (lt, dt)) in self
+                .texts
+                .iter_mut()
+                .zip(light.texts.iter().zip(dark.texts.iter()))
+            {
+                if dst.font.color == lt.font.color {
+                    dst.font.color = dt.font.color;
+                }
+            }
         }
     }
     /// The alpha of the fill of an area: that of `series.fill_opacity`, or
@@ -612,9 +715,7 @@ impl ChartBase {
         // getters below can then stay lenient.
         schema::validate(&data, &[schema::BASE_FIELDS, chart_fields])?;
         let series_list = get_series_list_from_value(&data).unwrap_or_default();
-        let theme = get_string_from_value(&data, "theme").unwrap_or_default();
-        check_theme_name(&theme)?;
-        let theme = get_theme(&theme);
+        let theme = super::theme::resolve_option_theme(&data)?;
         self.fill_theme(theme.clone(), y_axis_configs);
         self.series_list = series_list;
 
@@ -689,86 +790,23 @@ impl ChartBase {
             self.sub_title.height = sub_title_height;
         }
 
-        if let Some(legend_font_size) = get_f32_from_value(&data, "legend_font_size") {
-            self.legend.font.size = legend_font_size;
-        }
-        if let Some(legend_font_color) = get_color_from_value(&data, "legend_font_color") {
-            self.legend.font.color = legend_font_color;
-        }
-        if let Some(legend_font_weight) = get_string_from_value(&data, "legend_font_weight") {
-            self.legend.font.weight = Some(legend_font_weight);
-        }
-        if let Some(legend_align) = get_align_from_value(&data, "legend_align") {
-            self.legend.align = legend_align;
-        }
-        if let Some(legend_margin) = get_margin_from_value(&data, "legend_margin") {
-            self.legend.margin = Some(legend_margin);
-        }
-        if let Some(legend_category) = get_legend_category_from_value(&data, "legend_category") {
-            self.legend.category = legend_category;
-        }
-        if let Some(legend_show) = get_bool_from_value(&data, "legend_show") {
-            self.legend.show = Some(legend_show);
-        }
-        if let Some(legend_position) = get_position_from_value(&data, "legend_position") {
-            self.legend.position = Some(legend_position);
-        }
+        apply_legend_json(&data, &mut self.legend);
         if let Some(empty_text) = get_string_from_value(&data, "empty_text") {
             self.empty_text = Some(empty_text);
         }
         if let Some(compact) = get_bool_from_value(&data, "compact") {
             self.compact = compact;
         }
+        if let Some(text_as_paths) = get_bool_from_value(&data, "text_as_paths") {
+            self.text_as_paths = text_as_paths;
+        }
+        self.dark_theme = super::theme::resolve_option_dark_theme(&data, &theme)?;
 
         if let Some(x_axis_data) = get_string_slice_from_value(&data, "x_axis_data") {
             self.x_axis.data = x_axis_data;
         }
-        if let Some(x_axis_height) = get_f32_from_value(&data, "x_axis_height") {
-            self.x_axis.height = x_axis_height;
-        }
-        if let Some(x_axis_stroke_color) = get_color_from_value(&data, "x_axis_stroke_color") {
-            self.x_axis.stroke_color = x_axis_stroke_color;
-        }
-        if let Some(x_axis_stroke_width) = get_f32_from_value(&data, "x_axis_stroke_width") {
-            self.x_axis.stroke_width = Some(x_axis_stroke_width);
-        }
-        if let Some(x_axis_font_size) = get_f32_from_value(&data, "x_axis_font_size") {
-            self.x_axis.font.size = x_axis_font_size;
-        }
-        if let Some(x_axis_font_color) = get_color_from_value(&data, "x_axis_font_color") {
-            self.x_axis.font.color = x_axis_font_color;
-        }
-        if let Some(x_axis_font_weight) = get_string_from_value(&data, "x_axis_font_weight") {
-            self.x_axis.font.weight = Some(x_axis_font_weight);
-        }
-        if let Some(x_axis_name_gap) = get_f32_from_value(&data, "x_axis_name_gap") {
-            self.x_axis.name_gap = x_axis_name_gap;
-        }
-        if let Some(x_axis_name_rotate) = get_f32_from_value(&data, "x_axis_name_rotate") {
-            self.x_axis.name_rotate = x_axis_name_rotate;
-        }
-        if let Some(x_axis_margin) = get_margin_from_value(&data, "x_axis_margin") {
-            self.x_axis.margin = Some(x_axis_margin);
-        }
-        if let Some(x_boundary_gap) = get_bool_from_value(&data, "x_boundary_gap") {
-            self.x_axis.boundary_gap = Some(x_boundary_gap);
-        }
-        if let Some(overflow) = get_string_from_value(&data, "x_axis_label_overflow") {
-            self.x_axis.label_overflow = match overflow.to_lowercase().as_str() {
-                "rotate" => AxisLabelOverflow::Rotate,
-                "ellipsis" => AxisLabelOverflow::Ellipsis,
-                _ => AxisLabelOverflow::Thin,
-            };
-        }
-        if let Some(kind) = get_string_from_value(&data, "x_axis_type") {
-            self.x_axis.kind = match kind.to_lowercase().as_str() {
-                "value" => AxisType::Value,
-                "time" => AxisType::Time,
-                _ => AxisType::Category,
-            };
-        }
         // Date strings make the axis a time axis unless it says otherwise.
-        let mut has_time_strings = false;
+        let mut has_time_strings = apply_x_axis_theme_json(&data, &mut self.x_axis);
         if let Some((values, has_time)) = get_x_values_from_value(&data, "x_axis_values") {
             self.x_axis.values = values;
             has_time_strings |= has_time;
@@ -778,28 +816,8 @@ impl ChartBase {
                 get_x_values_from_value(item, "x_values").is_some_and(|(_, has_time)| has_time)
             });
         }
-        if let Some((value, has_time)) = data.get("x_axis_min").and_then(get_x_value) {
-            self.x_axis.min = Some(value);
-            has_time_strings |= has_time;
-        }
-        if let Some((value, has_time)) = data.get("x_axis_max").and_then(get_x_value) {
-            self.x_axis.max = Some(value);
-            has_time_strings |= has_time;
-        }
         if has_time_strings && self.x_axis.kind == AxisType::Category {
             self.x_axis.kind = AxisType::Time;
-        }
-        if let Some(formatter) = get_string_from_value(&data, "x_axis_formatter") {
-            self.x_axis.formatter = Some(formatter);
-        }
-        if let Some(offset) = get_f32_from_value(&data, "x_axis_time_offset") {
-            self.x_axis.time_offset = offset as i32;
-        }
-        if let Some(title) = get_string_from_value(&data, "x_axis_title") {
-            self.x_axis.title = title;
-        }
-        if let Some(x_axis_hidden) = get_bool_from_value(&data, "x_axis_hidden") {
-            self.x_axis.hidden = x_axis_hidden;
         }
         if let Some(y_axis_hidden) = get_bool_from_value(&data, "y_axis_hidden") {
             self.y_axis_hidden = y_axis_hidden;
@@ -809,79 +827,15 @@ impl ChartBase {
             *y_axis_configs = value;
         }
 
-        if let Some(grid_stroke_color) = get_color_from_value(&data, "grid_stroke_color") {
-            self.grid.stroke_color = grid_stroke_color;
-        }
-        if let Some(grid_stroke_width) = get_f32_from_value(&data, "grid_stroke_width") {
-            self.grid.stroke_width = grid_stroke_width;
-        }
-        if let Some(left) = get_f32_from_value(&data, "grid_left") {
-            self.grid.left = Some(left);
-        }
-        if let Some(right) = get_f32_from_value(&data, "grid_right") {
-            self.grid.right = Some(right);
-        }
-        if let Some(dash) = get_string_from_value(&data, "grid_stroke_dash_array") {
-            self.grid.stroke_dash_array = Some(dash);
-        }
-
-        if let Some(series_stroke_width) = get_f32_from_value(&data, "series_stroke_width") {
-            self.series.stroke_width = series_stroke_width;
-        }
-        if let Some(series_label_font_color) =
-            get_color_from_value(&data, "series_label_font_color")
-        {
-            self.series.label.font.color = series_label_font_color;
-        }
-        if let Some(series_label_font_size) = get_f32_from_value(&data, "series_label_font_size") {
-            self.series.label.font.size = series_label_font_size;
-        }
-        if let Some(series_label_font_weight) =
-            get_string_from_value(&data, "series_label_font_weight")
-        {
-            self.series.label.font.weight = Some(series_label_font_weight);
-        }
-        if let Some(series_label_formatter) = get_string_from_value(&data, "series_label_formatter")
-        {
-            self.series.label.formatter = series_label_formatter;
-        }
-        if let Some(hide) = get_bool_from_value(&data, "series_label_hide_overlap") {
-            self.series.label.hide_overlap = hide;
-        }
+        apply_grid_json(&data, &mut self.grid);
+        apply_series_json(&data, &mut self.series);
         if let Some(stack_percent) = get_bool_from_value(&data, "stack_percent") {
             self.stack_percent = stack_percent;
         }
 
-        if let Some(series_colors) = get_color_slice_from_value(&data, "series_colors") {
-            self.series.colors = series_colors;
-        }
-        if let Some(series_symbol) = get_series_symbol_from_value(&data, "series_symbol") {
-            self.series.symbol = Some(series_symbol);
-        }
-        if let Some(series_smooth) = get_bool_from_value(&data, "series_smooth") {
-            self.series.smooth = series_smooth;
-        }
-        if let Some(series_fill) = get_bool_from_value(&data, "series_fill") {
-            self.series.fill = series_fill;
-        }
-        if let Some(opacity) = get_f32_from_value(&data, "series_fill_opacity") {
-            self.series.fill_opacity = Some(opacity);
-        }
-
-        if let Some(anim) = data.get("animation")
-            && !anim.is_null()
-        {
-            let mut config = AnimationConfig::default();
-            if let Some(d) = get_usize_from_value(anim, "duration") {
-                config.duration = d as u32;
-            }
-            if let Some(e) = get_string_from_value(anim, "easing") {
-                config.easing = e;
-            }
-            if let Some(d) = get_usize_from_value(anim, "delay") {
-                config.delay = d as u32;
-            }
-            self.animation = Some(config);
+        if let Some(anim) = get_animation_from_value(&data, "animation") {
+            self.animation = anim;
+            self.explicit_animation = true;
         }
         if let Some(sketch) = get_sketch_from_value(&data, "sketch") {
             self.sketch = sketch;
@@ -905,6 +859,32 @@ impl ChartBase {
         }
 
         Ok(data)
+    }
+
+    /// Parses `"tooltip_show"` and `"animation"` for diagram charts (`MermaidChart`,
+    /// `DotChart`, `DbmlChart`, `WaveDromChart`, `SvgbobChart`, `PlantUmlChart`,
+    /// `C4Chart`, `D2Chart`) whose `from_json` does not invoke `fill_option`.
+    #[cfg_attr(
+        not(any(
+            feature = "mermaid",
+            feature = "dot",
+            feature = "dbml",
+            feature = "wavedrom",
+            feature = "svgbob",
+            feature = "plantuml",
+            feature = "c4",
+            feature = "d2"
+        )),
+        allow(dead_code)
+    )]
+    pub(crate) fn apply_diagram_interaction_json(&mut self, value: &serde_json::Value) {
+        if let Some(v) = get_bool_from_value(value, "tooltip_show") {
+            self.tooltip.show = v;
+        }
+        if let Some(anim) = get_animation_from_value(value, "animation") {
+            self.animation = anim;
+            self.explicit_animation = true;
+        }
     }
     /// Gets y axis values by index.
     pub(crate) fn get_y_axis_values(
@@ -946,7 +926,7 @@ impl ChartBase {
             // from JSON must not allocate a vector that long. Positive and
             // negative values stack separately (each side grows away from 0),
             // so the axis has to cover both partial sums.
-            let mut sums: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
+            let mut sums: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
             for series in self.series_list.iter() {
                 if series.y_axis_index == y_axis_index
                     && series.stack.as_deref() == Some(stack_key.as_str())
@@ -958,17 +938,17 @@ impl ChartBase {
                         let actual_i = i.saturating_add(series.start_index);
                         let entry = sums.entry(actual_i).or_insert((0.0, 0.0));
                         if v >= 0.0 {
-                            entry.0 += v;
+                            entry.0 += f64::from(v);
                         } else {
-                            entry.1 += v;
+                            entry.1 += f64::from(v);
                         }
                     }
                 }
             }
             for (pos, neg) in sums.into_values() {
-                data_list.push(pos);
+                data_list.push(pos.min(f64::from(f32::MAX)) as f32);
                 if neg < 0.0 {
-                    data_list.push(neg);
+                    data_list.push(neg.max(f64::from(f32::MIN)) as f32);
                 }
             }
         }
@@ -1001,7 +981,7 @@ impl ChartBase {
     }
     /// Renders background for canvas.
     pub(crate) fn render_background(&self, c: Canvas) {
-        if self.background_color.is_transparent() {
+        if self.background_color.is_transparent() && !super::adaptive::in_dual_pass_mode() {
             return;
         }
         let mut c1 = c;
@@ -1663,6 +1643,7 @@ impl ChartBase {
     pub(crate) fn new_canvas(&self) -> Canvas {
         let mut c = Canvas::new_width_xy(self.width, self.height, self.x, self.y);
         c.compact = self.compact;
+        c.text_as_paths = self.text_as_paths;
         c.sketch = self.sketch.clone();
         if !self.font_family.is_empty() {
             c.default_font_family = Some(std::rc::Rc::from(self.font_family.as_str()));
@@ -1695,10 +1676,13 @@ impl ChartBase {
             }
         }
         let mut has_negative = false;
+        let max_stack = super::limits::active_limits().map_or(MAX_STACK_LENGTH, |l| {
+            l.max_data_points.min(MAX_STACK_LENGTH)
+        });
         for stack in stacks.iter() {
             // What the values of the stack add up to at every category;
             // a negative value takes its share too, on the other side of 0.
-            let mut totals: Vec<f32> = vec![];
+            let mut totals: Vec<f64> = vec![];
             for series in self
                 .series_list
                 .iter()
@@ -1706,13 +1690,13 @@ impl ChartBase {
             {
                 for (i, value) in series.iter_values().enumerate() {
                     let index = i.saturating_add(series.start_index);
-                    if value == NIL_VALUE || index >= MAX_STACK_LENGTH {
+                    if value == NIL_VALUE || index >= max_stack {
                         continue;
                     }
                     if totals.len() <= index {
                         totals.resize(index + 1, 0.0);
                     }
-                    totals[index] += value.abs();
+                    totals[index] += f64::from(value).abs();
                     has_negative |= value < 0.0;
                 }
             }
@@ -1726,7 +1710,11 @@ impl ChartBase {
                     let total = totals.get(i.saturating_add(start_index)).copied();
                     let known = value.filter(|v| v.is_finite() && *v != NIL_VALUE);
                     if let (Some(v), Some(total)) = (known, total) {
-                        *value = Some(if total > 0.0 { v / total * 100.0 } else { 0.0 });
+                        *value = Some(if total > 0.0 && total.is_finite() {
+                            (f64::from(v) / total * 100.0) as f32
+                        } else {
+                            0.0
+                        });
                     }
                 }
             }
@@ -1862,6 +1850,7 @@ impl ChartBase {
                     bottom: y,
                     stroke_width: mark_line.stroke_width.unwrap_or(1.0),
                     stroke_dash_array: mark_line.dash(),
+                    ..Default::default()
                 });
                 c.arrow(Arrow {
                     x: c.width() - arrow_width,
@@ -2113,19 +2102,29 @@ impl ChartBase {
         color: Color,
         tooltip_text: Option<String>,
         dataset: Vec<(String, String)>,
+        anim_style: Option<String>,
     ) {
+        let show_css_tip = !self.tooltip.title_only;
+        let mut classes: Vec<&str> = vec![];
+        if anim_style.is_some() {
+            classes.push("bar-fade");
+        }
+        if tooltip_text.is_some() && show_css_tip {
+            classes.push("ct-trigger");
+        }
         c.circle(Circle {
             stroke_color: Some(color),
             fill: Some(color),
             cx,
             cy,
             r,
-            class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+            class: (!classes.is_empty()).then(|| classes.join(" ")),
+            style: anim_style,
             title: tooltip_text.clone(),
             dataset,
             ..Default::default()
         });
-        if let Some(text) = tooltip_text {
+        if show_css_tip && let Some(text) = tooltip_text {
             c.text_unmeasured(Text {
                 text,
                 class: Some("ct-tip".to_string()),
@@ -2440,6 +2439,7 @@ impl ChartBase {
                     right: item.pt.x + END_LABEL_GAP - 2.0,
                     bottom: placed_y,
                     stroke_dash_array: None,
+                    ..Default::default()
                 });
             }
             c.text_unmeasured(Text {
@@ -2506,6 +2506,7 @@ impl ChartBase {
                         right: item.pt.x - END_LABEL_GAP + 2.0,
                         bottom: placed_y,
                         stroke_dash_array: None,
+                        ..Default::default()
                     });
                 }
                 c.text_unmeasured(Text {
@@ -2649,6 +2650,7 @@ impl ChartBase {
                         right: item.pt.x + END_LABEL_GAP - 2.0,
                         bottom: placed_y,
                         stroke_dash_array: None,
+                        ..Default::default()
                     });
                 }
                 c.text_unmeasured(Text {
@@ -2685,6 +2687,7 @@ impl ChartBase {
         series_data_count: usize,
         x_scale: Option<&ContinuousX>,
         unit_width: f32,
+        animation: Option<&AnimationConfig>,
         tooltip: bool,
     ) -> Vec<Vec<SeriesLabel>> {
         struct DumbbellPoint<'a> {
@@ -2760,6 +2763,9 @@ impl ChartBase {
                 bottom: max_y,
                 stroke_width: 3.0,
                 stroke_dash_array: None,
+                class: animation.map(|_| "bar-fade".to_string()),
+                style: animation.map(|a| a.delay_style(actual_i)),
+                ..Default::default()
             });
         }
 
@@ -2813,7 +2819,16 @@ impl ChartBase {
                 } else {
                     None
                 };
-                self.render_bar_dot(&mut c1, dot.cx, dot.y, r, color, tooltip_text, dataset);
+                self.render_bar_dot(
+                    &mut c1,
+                    dot.cx,
+                    dot.y,
+                    r,
+                    color,
+                    tooltip_text,
+                    dataset,
+                    animation.map(|a| a.delay_style(dot.actual_i)),
+                );
                 if dot.series.label_show {
                     let is_bottom = bottom_series[dot.actual_i] == Some(dot.series_idx);
                     if is_bottom && dot.y + r + font_size > max_height - 2.0 {
@@ -2899,6 +2914,7 @@ impl ChartBase {
                 series_data_count,
                 x_scale,
                 unit_width,
+                animation,
                 tooltip,
             );
         }
@@ -2966,8 +2982,9 @@ impl ChartBase {
 
         let tip_font_color = self.tooltip_font_color(self.series.label.font.color);
         let tip_font_size = self.tooltip_font_size(self.series.label.font.size);
+        let show_css_tip = tooltip && !self.tooltip.title_only;
         // A bar may carry both the grow-animation class and the CSS hover-tooltip trigger class.
-        let bar_class_str: Option<&'static str> = match (animation.is_some(), tooltip) {
+        let bar_class_str: Option<&'static str> = match (animation.is_some(), show_css_tip) {
             (true, true) => Some("bar-anim ct-trigger"),
             (true, false) => Some("bar-anim"),
             (false, true) => Some("ct-trigger"),
@@ -3049,8 +3066,7 @@ impl ChartBase {
                 let point_color = self.resolve_bar_point_color(series, series_idx, i);
                 let fill: Option<Fill> = Some(point_color.into());
 
-                let anim_style =
-                    animation.map(|a| format!("animation-delay:{}ms", actual_i as u32 * a.delay));
+                let anim_style = animation.map(|a| a.delay_style(actual_i));
                 // Formatted once; only paid for when a label or tooltip
                 // actually shows it.
                 let label = if format_point {
@@ -3092,6 +3108,9 @@ impl ChartBase {
                         bottom: y_end,
                         stroke_width: 2.0_f32.min(bar_width),
                         stroke_dash_array: None,
+                        class: animation.map(|_| "bar-fade".to_string()),
+                        style: anim_style.clone(),
+                        ..Default::default()
                     });
                     self.render_bar_dot(
                         &mut c1,
@@ -3101,6 +3120,7 @@ impl ChartBase {
                         point_color,
                         if tooltip { Some(tooltip_text) } else { None },
                         dataset,
+                        anim_style,
                     );
                 } else {
                     c1.rect(Rect {
@@ -3128,7 +3148,7 @@ impl ChartBase {
                     // CSS hover tooltip: a hidden label drawn immediately
                     // after the bar, revealed via the adjacent-sibling rule
                     // `.ct-trigger:hover + .ct-tip`. Works in any browser.
-                    if tooltip {
+                    if show_css_tip {
                         c1.text_unmeasured(Text {
                             text: tooltip_text,
                             class: Some("ct-tip".to_string()),
@@ -3188,7 +3208,8 @@ impl ChartBase {
         self.render_bar_error_bars(&mut c1, &error_bars, cap);
         series_labels_list
     }
-    /// Renders the line widget for canvas.
+    /// Renders the line widget for canvas, returning the collected series
+    /// labels and any line entrance-animation CSS rules.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_line(
         &self,
@@ -3201,11 +3222,12 @@ impl ChartBase {
         x_scale: Option<&ContinuousX>,
         animation: Option<&AnimationConfig>,
         tooltip: bool,
-    ) -> Vec<Vec<SeriesLabel>> {
+    ) -> (Vec<Vec<SeriesLabel>>, String) {
         if series_list.is_empty() {
-            return vec![];
+            return (vec![], String::new());
         }
         let mut c1 = c;
+        let mut line_anim = LineAnimState::default();
         let x_boundary_gap = self.x_axis.boundary_gap.unwrap_or(true);
         let split_unit_offset = if !x_boundary_gap { 1.0_f32 } else { 0.0_f32 };
         // A single point without boundary gap would give 0 units (inf width).
@@ -3556,9 +3578,6 @@ impl ChartBase {
             for (seg_idx, (points, floor)) in
                 points_list.into_iter().zip(floor_points_list).enumerate()
             {
-                let line_class = animation.map(|_| format!("line-anim-{}", index));
-                let line_path_length = animation.map(|_| 1.0_f32);
-
                 // Fill first, then stroke. The stacked-area polygon is
                 // identical for smooth and straight lines, so it lives in
                 // one place; only the non-stacked fill and the stroke
@@ -3577,26 +3596,58 @@ impl ChartBase {
                         let mut rev_floor = outline(&floor);
                         rev_floor.reverse();
                         poly.extend(rev_floor);
+                        if animation.is_some() {
+                            line_anim.mark_fill();
+                        }
                         c1.polygon(Polygon {
                             fill: Some(fill_color),
                             points: poly,
+                            class: animation.map(|_| "line-fill-anim".to_string()),
+                            style: animation.map(|a| a.delay_style(index)),
                             ..Default::default()
-                        });
-                    } else if series_smooth {
-                        c1.monotone_smooth_line_fill(SmoothLineFill {
-                            fill,
-                            points: points.clone(),
-                            bottom: fill_bottom,
                         });
                     } else {
-                        c1.straight_line_fill(StraightLineFill {
-                            fill,
-                            points: outline(&points),
-                            bottom: fill_bottom,
-                            ..Default::default()
-                        });
+                        if let Some(anim) = animation {
+                            line_anim.mark_fill();
+                            c1.push_group_open(
+                                Some("line-fill-anim".to_string()),
+                                Some(anim.delay_style(index)),
+                                None,
+                            );
+                        }
+                        if series_smooth {
+                            c1.monotone_smooth_line_fill(SmoothLineFill {
+                                fill,
+                                points: points.clone(),
+                                bottom: fill_bottom,
+                            });
+                        } else {
+                            c1.straight_line_fill(StraightLineFill {
+                                fill,
+                                points: outline(&points),
+                                bottom: fill_bottom,
+                                ..Default::default()
+                            });
+                        }
+                        if animation.is_some() {
+                            c1.push_group_close();
+                        }
                     }
                 }
+                let (line_class, line_style) = if let Some(anim) = animation {
+                    let dashed = series.stroke_dash_array.is_some();
+                    if !series_smooth
+                        && !dashed
+                        && let Some(step) = step
+                    {
+                        let stepped = step_points(&points, step);
+                        line_anim.next_segment(anim, index, &stepped, false, true, false)
+                    } else {
+                        line_anim.next_segment(anim, index, &points, series_smooth, true, dashed)
+                    }
+                } else {
+                    (None, None)
+                };
                 let seg_symbol = if seg_idx + 1 == seg_count {
                     symbol.take()
                 } else {
@@ -3610,7 +3661,8 @@ impl ChartBase {
                         symbol: seg_symbol,
                         stroke_dash_array: series.stroke_dash_array.clone(),
                         class: line_class,
-                        path_length: line_path_length,
+                        style: line_style,
+                        ..Default::default()
                     });
                 } else {
                     c1.straight_line(StraightLine {
@@ -3620,7 +3672,7 @@ impl ChartBase {
                         symbol: seg_symbol,
                         stroke_dash_array: series.stroke_dash_array.clone(),
                         class: line_class,
-                        path_length: line_path_length,
+                        style: line_style,
                         step,
                         ..Default::default()
                     });
@@ -3638,6 +3690,8 @@ impl ChartBase {
             // (accessibility) and the `ct-trigger` class, immediately
             // followed by a hidden `.ct-tip` label revealed on hover.
             if tooltip {
+                let show_css_tip = !self.tooltip.title_only;
+                let hit_class = show_css_tip.then(|| "ct-trigger".to_string());
                 let hit_r = self.series.stroke_width.max(2.0) + 2.0;
                 for (label, (dataset, range)) in series_labels.iter().zip(point_datasets) {
                     let text = format!(
@@ -3652,23 +3706,25 @@ impl ChartBase {
                         r: hit_r,
                         fill: Some(Color::transparent()),
                         title: Some(text.clone()),
-                        class: Some("ct-trigger".to_string()),
+                        class: hit_class.clone(),
                         dataset,
                         ..Default::default()
                     });
-                    c1.text_unmeasured(Text {
-                        text,
-                        class: Some("ct-tip".to_string()),
-                        font_weight: self.tooltip.font.weight.clone(),
-                        font_family: Some(self.font_family.clone()),
-                        font_color: Some(tip_font_color),
-                        font_size: Some(tip_font_size),
-                        x: Some(label.point.x),
-                        y: Some(label.point.y),
-                        dy: Some(-8.0),
-                        text_anchor: Some("middle".to_string()),
-                        ..Default::default()
-                    });
+                    if show_css_tip {
+                        c1.text_unmeasured(Text {
+                            text,
+                            class: Some("ct-tip".to_string()),
+                            font_weight: self.tooltip.font.weight.clone(),
+                            font_family: Some(self.font_family.clone()),
+                            font_color: Some(tip_font_color),
+                            font_size: Some(tip_font_size),
+                            x: Some(label.point.x),
+                            y: Some(label.point.y),
+                            dy: Some(-8.0),
+                            text_anchor: Some("middle".to_string()),
+                            ..Default::default()
+                        });
+                    }
                 }
                 // The band points without a line point: a transparent strip
                 // across the band, as wide as the hit-circles above.
@@ -3689,25 +3745,27 @@ impl ChartBase {
                         width: hit_r * 2.0,
                         height: (tip.bottom - tip.top).max(1.0),
                         title: Some(text.clone()),
-                        class: Some("ct-trigger".to_string()),
+                        class: hit_class.clone(),
                         // Nothing is painted, so ask for the hover anyway.
                         style: Some("pointer-events:all".to_string()),
                         dataset,
                         ..Default::default()
                     });
-                    c1.text_unmeasured(Text {
-                        text,
-                        class: Some("ct-tip".to_string()),
-                        font_weight: self.tooltip.font.weight.clone(),
-                        font_family: Some(self.font_family.clone()),
-                        font_color: Some(tip_font_color),
-                        font_size: Some(tip_font_size),
-                        x: Some(tip.x),
-                        y: Some(tip.top),
-                        dy: Some(-8.0),
-                        text_anchor: Some("middle".to_string()),
-                        ..Default::default()
-                    });
+                    if show_css_tip {
+                        c1.text_unmeasured(Text {
+                            text,
+                            class: Some("ct-tip".to_string()),
+                            font_weight: self.tooltip.font.weight.clone(),
+                            font_family: Some(self.font_family.clone()),
+                            font_color: Some(tip_font_color),
+                            font_size: Some(tip_font_size),
+                            x: Some(tip.x),
+                            y: Some(tip.top),
+                            dy: Some(-8.0),
+                            text_anchor: Some("middle".to_string()),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
 
@@ -3759,7 +3817,88 @@ impl ChartBase {
                 }
             }
         }
-        series_labels_list
+        (series_labels_list, line_anim.finish(animation))
+    }
+}
+
+/// Accumulates per-segment arc-length stroke-draw and area/dash fade CSS for
+/// line series without emitting static `stroke-dasharray` / `opacity: 0`
+/// declarations outside `@keyframes`.
+#[derive(Default)]
+pub(crate) struct LineAnimState {
+    css: String,
+    seg_k: usize,
+    has_fade: bool,
+    has_fill: bool,
+}
+
+impl LineAnimState {
+    pub(crate) fn next_segment(
+        &mut self,
+        anim: &AnimationConfig,
+        series_idx: usize,
+        points: &[Point],
+        smooth: bool,
+        monotone_y: bool,
+        dashed: bool,
+    ) -> (Option<String>, Option<String>) {
+        if dashed {
+            self.has_fade = true;
+            return (
+                Some("line-fade".to_string()),
+                Some(anim.delay_style(series_idx)),
+            );
+        }
+        let arc_len = if smooth {
+            smooth_path_length(points, false, monotone_y)
+        } else {
+            straight_path_length(points, false)
+        };
+        let len = (arc_len.ceil() as u32).max(1);
+        let k = self.seg_k;
+        self.seg_k += 1;
+        let delay = anim.stagger_delay_ms(series_idx);
+        if !self.css.is_empty() {
+            self.css.push(' ');
+        }
+        self.css.push_str(&format!(
+            "@keyframes line-draw-{k}{{from{{stroke-dasharray:{len};stroke-dashoffset:{len}}}to{{stroke-dasharray:{len};stroke-dashoffset:0}}}} \
+             .line-anim-{k}{{animation:line-draw-{k} {}ms {} {}ms backwards}}",
+            anim.duration,
+            anim.safe_easing(),
+            delay
+        ));
+        (Some(format!("line-anim-{k}")), None)
+    }
+
+    pub(crate) fn mark_fill(&mut self) {
+        self.has_fill = true;
+    }
+
+    pub(crate) fn finish(mut self, anim: Option<&AnimationConfig>) -> String {
+        if let Some(anim) = anim {
+            let easing = anim.safe_easing();
+            if self.has_fade || self.has_fill {
+                if !self.css.is_empty() {
+                    self.css.push(' ');
+                }
+                self.css
+                    .push_str("@keyframes line-fade{from{opacity:0}to{opacity:1}}");
+            }
+            if self.has_fade {
+                self.css.push_str(&format!(
+                    " .line-fade{{animation:line-fade {}ms {} both}}",
+                    anim.duration, easing
+                ));
+            }
+            if self.has_fill {
+                self.css.push_str(&format!(
+                    " .line-fill-anim{{animation:line-fade {}ms {} both}}",
+                    anim.duration, easing
+                ));
+            }
+        }
+        self.css
     }
 }
 
@@ -4045,6 +4184,159 @@ pub(crate) fn apply_title_json(value: &serde_json::Value, prefix: &str, target: 
     }
 }
 
+pub(crate) fn apply_legend_json(value: &serde_json::Value, target: &mut LegendConfig) {
+    if let Some(v) = get_f32_from_value(value, "legend_font_size") {
+        target.font.size = v;
+    }
+    if let Some(v) = get_color_from_value(value, "legend_font_color") {
+        target.font.color = v;
+    }
+    if let Some(v) = get_string_from_value(value, "legend_font_weight") {
+        target.font.weight = Some(v);
+    }
+    if let Some(v) = get_align_from_value(value, "legend_align") {
+        target.align = v;
+    }
+    if let Some(v) = get_margin_from_value(value, "legend_margin") {
+        target.margin = Some(v);
+    }
+    if let Some(v) = get_legend_category_from_value(value, "legend_category") {
+        target.category = v;
+    }
+    if let Some(v) = get_bool_from_value(value, "legend_show") {
+        target.show = Some(v);
+    }
+    if let Some(v) = get_position_from_value(value, "legend_position") {
+        target.position = Some(v);
+    }
+}
+
+pub(crate) fn apply_x_axis_theme_json(value: &serde_json::Value, target: &mut XAxisConfig) -> bool {
+    if let Some(v) = get_f32_from_value(value, "x_axis_height") {
+        target.height = v;
+    }
+    if let Some(v) = get_color_from_value(value, "x_axis_stroke_color") {
+        target.stroke_color = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "x_axis_stroke_width") {
+        target.stroke_width = Some(v);
+    }
+    if let Some(v) = get_f32_from_value(value, "x_axis_font_size") {
+        target.font.size = v;
+    }
+    if let Some(v) = get_color_from_value(value, "x_axis_font_color") {
+        target.font.color = v;
+    }
+    if let Some(v) = get_string_from_value(value, "x_axis_font_weight") {
+        target.font.weight = Some(v);
+    }
+    if let Some(v) = get_f32_from_value(value, "x_axis_name_gap") {
+        target.name_gap = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "x_axis_name_rotate") {
+        target.name_rotate = v;
+    }
+    if let Some(v) = get_margin_from_value(value, "x_axis_margin") {
+        target.margin = Some(v);
+    }
+    if let Some(v) = get_bool_from_value(value, "x_boundary_gap") {
+        target.boundary_gap = Some(v);
+    }
+    if let Some(overflow) = get_string_from_value(value, "x_axis_label_overflow") {
+        target.label_overflow = match overflow.to_lowercase().as_str() {
+            "rotate" => AxisLabelOverflow::Rotate,
+            "ellipsis" => AxisLabelOverflow::Ellipsis,
+            _ => AxisLabelOverflow::Thin,
+        };
+    }
+    if let Some(kind) = get_string_from_value(value, "x_axis_type") {
+        target.kind = match kind.to_lowercase().as_str() {
+            "value" => AxisType::Value,
+            "time" => AxisType::Time,
+            _ => AxisType::Category,
+        };
+    }
+    let mut has_time_strings = false;
+    if let Some((v, has_time)) = value.get("x_axis_min").and_then(get_x_value) {
+        target.min = Some(v);
+        has_time_strings |= has_time;
+    }
+    if let Some((v, has_time)) = value.get("x_axis_max").and_then(get_x_value) {
+        target.max = Some(v);
+        has_time_strings |= has_time;
+    }
+    if has_time_strings && target.kind == AxisType::Category {
+        target.kind = AxisType::Time;
+    }
+    if let Some(formatter) = get_string_from_value(value, "x_axis_formatter") {
+        target.formatter = Some(formatter);
+    }
+    if let Some(offset) = get_f32_from_value(value, "x_axis_time_offset") {
+        target.time_offset = offset as i32;
+    }
+    if let Some(title) = get_string_from_value(value, "x_axis_title") {
+        target.title = title;
+    }
+    if let Some(hidden) = get_bool_from_value(value, "x_axis_hidden") {
+        target.hidden = hidden;
+    }
+    has_time_strings
+}
+
+pub(crate) fn apply_grid_json(value: &serde_json::Value, target: &mut GridConfig) {
+    if let Some(v) = get_color_from_value(value, "grid_stroke_color") {
+        target.stroke_color = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "grid_stroke_width") {
+        target.stroke_width = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "grid_left") {
+        target.left = Some(v);
+    }
+    if let Some(v) = get_f32_from_value(value, "grid_right") {
+        target.right = Some(v);
+    }
+    if let Some(v) = get_string_from_value(value, "grid_stroke_dash_array") {
+        target.stroke_dash_array = Some(v);
+    }
+}
+
+pub(crate) fn apply_series_json(value: &serde_json::Value, target: &mut SeriesConfig) {
+    if let Some(v) = get_f32_from_value(value, "series_stroke_width") {
+        target.stroke_width = v;
+    }
+    if let Some(v) = get_color_from_value(value, "series_label_font_color") {
+        target.label.font.color = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "series_label_font_size") {
+        target.label.font.size = v;
+    }
+    if let Some(v) = get_string_from_value(value, "series_label_font_weight") {
+        target.label.font.weight = Some(v);
+    }
+    if let Some(v) = get_string_from_value(value, "series_label_formatter") {
+        target.label.formatter = v;
+    }
+    if let Some(v) = get_bool_from_value(value, "series_label_hide_overlap") {
+        target.label.hide_overlap = v;
+    }
+    if let Some(v) = get_color_slice_from_value(value, "series_colors") {
+        target.colors = v;
+    }
+    if let Some(v) = get_series_symbol_from_value(value, "series_symbol") {
+        target.symbol = Some(v);
+    }
+    if let Some(v) = get_bool_from_value(value, "series_smooth") {
+        target.smooth = v;
+    }
+    if let Some(v) = get_bool_from_value(value, "series_fill") {
+        target.fill = v;
+    }
+    if let Some(v) = get_f32_from_value(value, "series_fill_opacity") {
+        target.fill_opacity = Some(v);
+    }
+}
+
 #[allow(dead_code)]
 fn diagram_title_row_height(cfg: &TitleConfig, theme_cfg: &TitleConfig, min_height: f32) -> f32 {
     if cfg.height > 0.0 {
@@ -4199,6 +4491,7 @@ pub(crate) fn create_scaled_diagram_canvas(
 
     let mut canvas = Canvas::new_width_xy(out_w, out_h, base.x, base.y);
     canvas.compact = base.compact;
+    canvas.text_as_paths = base.text_as_paths;
     canvas.sketch = base.sketch.clone();
     canvas.view_box = view_box;
     if !base.font_family.is_empty() {

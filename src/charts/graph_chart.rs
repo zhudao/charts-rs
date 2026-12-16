@@ -125,7 +125,7 @@ const FORCE_ITERATIONS: usize = 300;
 
 impl GraphChart {
     fn fill_default(&mut self) {
-        if self.symbol_size <= 0.0 {
+        if !self.symbol_size.is_finite() || self.symbol_size <= 0.0 {
             self.symbol_size = 10.0;
         }
     }
@@ -203,8 +203,22 @@ impl GraphChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -257,7 +271,11 @@ impl GraphChart {
             name_index.insert(n.name.clone(), names.len());
             names.push(n.name.clone());
             colors.push(color);
-            values.push(n.value.max(0.0));
+            values.push(if n.value.is_finite() && n.value > 0.0 {
+                n.value
+            } else {
+                0.0
+            });
         }
 
         let mut edges: Vec<(usize, usize)> = vec![];
@@ -281,9 +299,15 @@ impl GraphChart {
             };
             if a != b {
                 edges.push((a, b));
-                edge_values.push(link.value.max(0.0));
+                edge_values.push(if link.value.is_finite() && link.value > 0.0 {
+                    link.value
+                } else {
+                    0.0
+                });
             }
         }
+        super::limits::charge_nodes(names.len())?;
+        super::limits::charge_edges(edges.len())?;
         // Edge widths: the base stroke, scaled up to 4x by the link value
         // when values are provided.
         let max_edge_value = edge_values.iter().copied().fold(0.0_f32, f32::max);
@@ -332,6 +356,9 @@ impl GraphChart {
             FORCE_ITERATIONS,
         );
 
+        let anim_class = self.animation.as_ref().map(|_| "graph-anim".to_string());
+        let edge_style = self.animation.as_ref().map(|a| a.delay_style(0));
+
         // ── Edges (drawn first, under the nodes) ──────────────────────────────
         for (&(a, b), &stroke_width) in edges.iter().zip(edge_widths.iter()) {
             content.line(Line {
@@ -341,6 +368,8 @@ impl GraphChart {
                 top: ys[a],
                 right: xs[b],
                 bottom: ys[b],
+                class: anim_class.clone(),
+                style: edge_style.clone(),
                 ..Default::default()
             });
         }
@@ -348,6 +377,12 @@ impl GraphChart {
         // ── Nodes ─────────────────────────────────────────────────────────────
         for i in 0..n {
             let tooltip_text = self.tooltip.show.then(|| names[i].clone());
+            let node_class = match (self.animation.is_some(), tooltip_text.is_some()) {
+                (true, true) => Some("graph-anim ct-trigger".to_string()),
+                (true, false) => Some("graph-anim".to_string()),
+                (false, true) => Some("ct-trigger".to_string()),
+                (false, false) => None,
+            };
             content.circle(Circle {
                 fill: Some(colors[i]),
                 stroke_color: Some(self.background_color),
@@ -357,7 +392,8 @@ impl GraphChart {
                 cy: ys[i],
                 r: radii[i],
                 title: tooltip_text.clone(),
-                class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                class: node_class,
+                style: self.animation.as_ref().map(|a| a.delay_style(1 + i)),
                 dataset: vec![("name".to_string(), names[i].clone())],
             });
             if let Some(text) = tooltip_text {
@@ -392,14 +428,31 @@ impl GraphChart {
                 y: Some(ys[i] + radii[i] + font_size * 0.7),
                 text_anchor: Some("middle".to_string()),
                 dominant_baseline: Some("central".to_string()),
+                class: anim_class.clone(),
+                style: self.animation.as_ref().map(|a| a.delay_style(1 + i)),
                 ..Default::default()
             });
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes graph-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .graph-anim{{animation:graph-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

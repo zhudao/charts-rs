@@ -32,7 +32,8 @@ pub struct FlowLine {
     /// The size of the flow. It is mapped from the smallest value to
     /// `min_width` and from the largest to `max_width`.
     pub value: f32,
-    /// Name of the flow, written as the tooltip when tooltips are on.
+    /// Name of the flow, written as an arrowhead `<title>` tooltip when arrows
+    /// are drawn and in hover tooltips when `tooltip.show` is enabled.
     pub name: String,
 }
 
@@ -134,8 +135,22 @@ impl LinesChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -252,7 +267,9 @@ impl LinesChart {
             0.0
         };
         let color = get_color(&self.series.colors, 0).with_alpha(176);
-        for line in &self.lines {
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
+        let anim_class = self.animation.as_ref().map(|_| "lines-anim".to_string());
+        for (idx, line) in self.lines.iter().enumerate() {
             if !line.from.0.is_finite()
                 || !line.from.1.is_finite()
                 || !line.to.0.is_finite()
@@ -266,12 +283,22 @@ impl LinesChart {
             if points.len() < 2 {
                 continue;
             }
+            let anim_style = self.animation.as_ref().map(|a| a.delay_style(idx));
             let width = width_of(line.value);
             let tip = *points.last().unwrap();
             let before = points[points.len() - 2];
             let direction = (tip.x - before.x, tip.y - before.y);
-            let title = (!line.name.is_empty())
-                .then(|| format!("{}: {}", line.name, format_float(line.value)));
+            let val_text = if line.value.is_finite() {
+                format_float(line.value)
+            } else {
+                "0".to_string()
+            };
+            let arrow_title =
+                (!line.name.is_empty()).then(|| format!("{}: {}", line.name, val_text));
+            let tip_text = self
+                .tooltip
+                .show
+                .then(|| arrow_title.clone().unwrap_or_else(|| val_text.clone()));
             if self.arrow {
                 // Stop the stroke short of the tip, under the arrow.
                 let size = (width * 2.4).max(7.0);
@@ -279,17 +306,64 @@ impl LinesChart {
                 content.polygon(Polygon {
                     fill: Some(color),
                     points: arrowhead(tip, direction, size),
-                    title: title.clone(),
+                    title: arrow_title,
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
                     ..Default::default()
                 });
             }
+            let mid_pt = points[points.len() / 2];
+            let line_class = match (anim_class.as_deref(), show_css_tip && tip_text.is_some()) {
+                (Some(a), true) => Some(format!("{a} ct-trigger")),
+                (Some(a), false) => Some(a.to_string()),
+                (None, true) => Some("ct-trigger".to_string()),
+                (None, false) => None,
+            };
             content.polyline(Polyline {
                 color: Some(color),
                 stroke_width: width,
                 points,
+                class: line_class,
+                style: anim_style,
+                title: tip_text.clone(),
+                ..Default::default()
             });
+            if show_css_tip && let Some(text) = tip_text {
+                content.text_unmeasured(Text {
+                    text,
+                    class: Some("ct-tip".to_string()),
+                    font_weight: self.tooltip.font.weight.clone(),
+                    font_family: Some(self.font_family.clone()),
+                    font_color: Some(self.tooltip_font_color(self.series.label.font.color)),
+                    font_size: Some(self.tooltip_font_size(self.series.label.font.size)),
+                    x: Some(mid_pt.x),
+                    y: Some(mid_pt.y),
+                    dy: Some(-6.0),
+                    text_anchor: Some("middle".to_string()),
+                    ..Default::default()
+                });
+            }
         }
-        Ok(c)
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes lines-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .lines-anim{{animation:lines-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
+            Ok(c)
+        } else {
+            Ok(c.with_style(&css))
+        }
     }
 }
 

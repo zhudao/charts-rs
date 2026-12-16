@@ -10,6 +10,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(all(
+    feature = "mermaid",
+    feature = "dot",
+    feature = "dbml",
+    feature = "wavedrom",
+    feature = "svgbob",
+    feature = "plantuml",
+    feature = "c4",
+    feature = "d2"
+))]
+use charts_rs::validate_diagram_with_limits;
 #[cfg(any(
     feature = "mermaid",
     feature = "dot",
@@ -369,7 +380,7 @@ fn mermaid_explicit_language_never_auto_switches() {
 #[test]
 fn mermaid_validation_and_limits() {
     // Unsupported Mermaid diagram type
-    let val = validate_diagram(DiagramLanguage::Mermaid, "journey\n  title Workday");
+    let val = validate_diagram(DiagramLanguage::Mermaid, "zenuml\n  A->B: hi");
     assert!(!val.valid);
     assert_eq!(val.issues[0].code, "unsupported_syntax");
     assert_eq!(val.issues[0].line, Some(1));
@@ -928,4 +939,637 @@ api -> db: SQL
     )
     .unwrap_err();
     assert_eq!(limit_err.code(), "limit_exceeded");
+}
+
+#[cfg(all(
+    feature = "mermaid",
+    feature = "dot",
+    feature = "dbml",
+    feature = "wavedrom",
+    feature = "svgbob",
+    feature = "plantuml",
+    feature = "c4",
+    feature = "d2"
+))]
+#[test]
+fn validate_and_render_diagram_with_limits_across_all_eight_languages() {
+    fn assert_limit_boundary(
+        lang: DiagramLanguage,
+        field: &str,
+        expected_feature: &'static str,
+        ok_src: &str,
+        over_src: &str,
+        configure: impl Fn(&mut RenderLimits),
+    ) {
+        let mut limits = RenderLimits::default();
+        configure(&mut limits);
+        let ok = validate_diagram_with_limits(lang, ok_src, &limits);
+        assert!(
+            ok.valid,
+            "{} {field} compliant case failed: {:?}",
+            lang.as_str(),
+            ok.issues
+        );
+        assert!(
+            render_diagram_with_limits(lang, ok_src, &DiagramRenderOptions::default(), &limits)
+                .is_ok(),
+            "{} {field} compliant render failed",
+            lang.as_str()
+        );
+
+        let over = validate_diagram_with_limits(lang, over_src, &limits);
+        assert!(
+            !over.valid,
+            "{} {field} +1 case unexpectedly succeeded",
+            lang.as_str()
+        );
+        assert!(
+            over.issues
+                .iter()
+                .any(|i| i.code == "limit_exceeded" && i.feature == Some(expected_feature)),
+            "{} {field} +1 issues: {:?}",
+            lang.as_str(),
+            over.issues
+        );
+        let err =
+            render_diagram_with_limits(lang, over_src, &DiagramRenderOptions::default(), &limits)
+                .unwrap_err();
+        assert_eq!(
+            err.code(),
+            "limit_exceeded",
+            "{} {field}: {err}",
+            lang.as_str()
+        );
+    }
+
+    // 1. Mermaid: max_nodes (3 vs 4), max_edges (2 vs 3), max_nesting_depth (2 vs 3)
+    assert_limit_boundary(
+        DiagramLanguage::Mermaid,
+        "max_nodes",
+        "limit.max_nodes",
+        "flowchart LR\n  A --> B\n  B --> C",
+        "flowchart LR\n  A --> B\n  B --> C\n  C --> D",
+        |l| l.max_nodes = 3,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Mermaid,
+        "max_edges",
+        "limit.max_edges",
+        "flowchart LR\n  A --> B\n  B --> C",
+        "flowchart LR\n  A --> B\n  B --> C\n  A --> C",
+        |l| l.max_edges = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Mermaid,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "flowchart LR\n  subgraph s1\n    subgraph s2\n      A --> B\n    end\n  end",
+        "flowchart LR\n  subgraph s1\n    subgraph s2\n      subgraph s3\n        A --> B\n      end\n    end\n  end",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 2. DOT: max_nodes, max_edges, max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::Dot,
+        "max_nodes",
+        "limit.max_nodes",
+        "digraph G {\n  A -> B;\n  B -> C;\n}",
+        "digraph G {\n  A -> B;\n  B -> C;\n  C -> D;\n}",
+        |l| l.max_nodes = 3,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Dot,
+        "max_edges",
+        "limit.max_edges",
+        "digraph G {\n  A -> B;\n  B -> C;\n}",
+        "digraph G {\n  A -> B;\n  B -> C;\n  A -> C;\n}",
+        |l| l.max_edges = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Dot,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "digraph G {\n  subgraph cluster_1 {\n    subgraph cluster_2 {\n      A -> B;\n    }\n  }\n}",
+        "digraph G {\n  subgraph cluster_1 {\n    subgraph cluster_2 {\n      subgraph cluster_3 {\n        A -> B;\n      }\n    }\n  }\n}",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 3. PlantUML: max_nodes, max_edges, max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::PlantUml,
+        "max_nodes",
+        "limit.max_nodes",
+        "@startuml\nAlice -> Bob : 1\nBob -> Carol : 2\n@enduml",
+        "@startuml\nAlice -> Bob : 1\nBob -> Carol : 2\nCarol -> Dave : 3\n@enduml",
+        |l| l.max_nodes = 3,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::PlantUml,
+        "max_edges",
+        "limit.max_edges",
+        "@startuml\nAlice -> Bob : 1\nBob -> Carol : 2\n@enduml",
+        "@startuml\nAlice -> Bob : 1\nBob -> Carol : 2\nCarol -> Alice : 3\n@enduml",
+        |l| l.max_edges = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::PlantUml,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "@startuml\nalt a\n  loop b\n    Alice -> Bob : 1\n  end\nend\n@enduml",
+        "@startuml\nalt a\n  loop b\n    opt c\n      Alice -> Bob : 1\n    end\n  end\nend\n@enduml",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 4. DBML: max_nodes (Table+Enum+TableGroup), max_edges (columns+Refs), max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::Dbml,
+        "max_nodes",
+        "limit.max_nodes",
+        "Table a {\n  id int [pk]\n}\nTable b {\n  id int [pk]\n}",
+        "Table a {\n  id int [pk]\n}\nTable b {\n  id int [pk]\n}\nTable c {\n  id int [pk]\n}",
+        |l| l.max_nodes = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Dbml,
+        "max_edges",
+        "limit.max_edges",
+        "Table a {\n  id int [pk]\n}\nTable b {\n  id int [pk]\n  a_id int\n}\nRef: b.a_id > a.id",
+        "Table a {\n  id int [pk]\n}\nTable b {\n  id int [pk]\n  a_id int\n  x int\n}\nRef: b.a_id > a.id",
+        |l| l.max_edges = 4,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Dbml,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "Table a {\n  id int [pk]\n  indexes {\n    (id) [pk]\n  }\n}",
+        "Table a {\n  id varchar(map(int))\n}",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 5. C4: max_nodes, max_edges, max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::C4,
+        "max_nodes",
+        "limit.max_nodes",
+        "workspace {\n  model {\n    u = person \"User\"\n    s = softwareSystem \"Sys\"\n    u -> s \"Uses\"\n  }\n  views {\n    systemContext s { include * }\n  }\n}",
+        "workspace {\n  model {\n    u = person \"User\"\n    s = softwareSystem \"Sys\"\n    t = softwareSystem \"Extra\"\n    u -> s \"Uses\"\n  }\n  views {\n    systemContext s { include * }\n  }\n}",
+        |l| l.max_nodes = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::C4,
+        "max_edges",
+        "limit.max_edges",
+        "C4Context\n  Person(u, \"User\")\n  System(a, \"A\")\n  System(b, \"B\")\n  Rel(u, a, \"1\")\n  Rel(a, b, \"2\")",
+        "C4Context\n  Person(u, \"User\")\n  System(a, \"A\")\n  System(b, \"B\")\n  Rel(u, a, \"1\")\n  Rel(a, b, \"2\")\n  Rel(u, b, \"3\")",
+        |l| l.max_edges = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::C4,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "C4Container\n  Boundary(b1, \"B1\") {\n    Boundary(b2, \"B2\") {\n      Container(c1, \"API\", \"Rust\")\n    }\n  }",
+        "C4Container\n  Boundary(b1, \"B1\") {\n    Boundary(b2, \"B2\") {\n      Boundary(b3, \"B3\") {\n        Container(c1, \"API\", \"Rust\")\n      }\n    }\n  }",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 6. D2: max_nodes, max_edges, max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::D2,
+        "max_nodes",
+        "limit.max_nodes",
+        "a -> b -> c",
+        "a -> b -> c -> d",
+        |l| l.max_nodes = 3,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::D2,
+        "max_edges",
+        "limit.max_edges",
+        "a -> b -> c",
+        "a -> b -> c -> d",
+        |l| l.max_edges = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::D2,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "outer: {\n  inner: {\n    node: Leaf\n  }\n}",
+        "outer: {\n  mid: {\n    inner: {\n      node: Leaf\n    }\n  }\n}",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 7. WaveDrom: max_nodes, max_edges, max_nesting_depth
+    assert_limit_boundary(
+        DiagramLanguage::WaveDrom,
+        "max_nodes",
+        "limit.max_nodes",
+        "{\n  signal: [\n    { name: 'clk', wave: 'p...' },\n    { name: 'req', wave: '0.1.' }\n  ]\n}",
+        "{\n  signal: [\n    { name: 'clk', wave: 'p...' },\n    { name: 'req', wave: '0.1.' },\n    { name: 'ack', wave: '1.0.' }\n  ]\n}",
+        |l| l.max_nodes = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::WaveDrom,
+        "max_edges",
+        "limit.max_edges",
+        "{\n  signal: [\n    { name: 'clk', wave: 'p...', node: '.a..b' },\n    { name: 'req', wave: '0.1.', node: '..c..' }\n  ],\n  edge: ['a~>b']\n}",
+        "{\n  signal: [\n    { name: 'clk', wave: 'p...', node: '.a..b' },\n    { name: 'req', wave: '0.1.', node: '..c..' }\n  ],\n  edge: ['a~>b', 'b->c']\n}",
+        |l| l.max_edges = 1,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::WaveDrom,
+        "max_nesting_depth",
+        "limit.max_nesting_depth",
+        "{\n  signal: [\n    ['g1', ['g2', { name: 'clk', wave: 'p..' }]]\n  ]\n}",
+        "{\n  signal: [\n    ['g1', ['g2', ['g3', { name: 'clk', wave: 'p..' }]]]\n  ]\n}",
+        |l| l.max_nesting_depth = 2,
+    );
+
+    // 8. svgbob: max_nodes (boxes), max_edges (non-border connector segments), max_svg_bytes
+    assert_limit_boundary(
+        DiagramLanguage::Svgbob,
+        "max_nodes",
+        "limit.max_nodes",
+        "+---+   +---+\n| A |   | B |\n+---+   +---+",
+        "+---+   +---+   +---+\n| A |   | B |   | C |\n+---+   +---+   +---+",
+        |l| l.max_nodes = 2,
+    );
+    assert_limit_boundary(
+        DiagramLanguage::Svgbob,
+        "max_edges",
+        "limit.max_edges",
+        "+---+     +---+\n| A | --> | B |\n+---+     +---+",
+        "+---+     +---+     +---+\n| A | --> | B | --> | C |\n+---+     +---+     +---+",
+        |l| l.max_edges = 1,
+    );
+
+    // max_svg_bytes cap on diagram output
+    let mut svg_cap = RenderLimits::default();
+    svg_cap.max_svg_bytes = 64;
+    let svg_err = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        "flowchart LR\n  A --> B",
+        &DiagramRenderOptions::default(),
+        &svg_cap,
+    )
+    .unwrap_err();
+    assert_eq!(svg_err.code(), "limit_exceeded", "{svg_err}");
+
+    // Legacy backward compatibility: `render_diagram(Dot, 2500 nodes)` still succeeds
+    // under legacy MAX_DOT_NODES=4000, while `render_diagram_with_limits` rejects at 2000.
+    let mut dot_2500 = String::from("digraph Big {\n");
+    for i in 0..2_500 {
+        use std::fmt::Write;
+        let _ = writeln!(dot_2500, "  n{i};");
+    }
+    dot_2500.push_str("  n0 -> n1;\n}\n");
+    assert!(dot_2500.len() < 64 * 1024);
+    let legacy_svg = render_diagram(
+        DiagramLanguage::Dot,
+        &dot_2500,
+        &DiagramRenderOptions::default(),
+    )
+    .expect("legacy render_diagram must preserve MAX_DOT_NODES = 4000");
+    assert!(legacy_svg.starts_with("<svg"));
+    let gated_err = render_diagram_with_limits(
+        DiagramLanguage::Dot,
+        &dot_2500,
+        &DiagramRenderOptions::default(),
+        &RenderLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(gated_err.code(), "limit_exceeded", "{gated_err}");
+
+    // T6 Diagram layout work budget determinism (max_layout_work = 500 -> byte-identical Ok(svg)).
+    let mut work_limits = RenderLimits::default();
+    work_limits.max_layout_work = 500;
+
+    let dense_mermaid = "\
+flowchart LR
+  A --> B & C & D & E
+  B --> D & E & F
+  C --> E & F & G
+  D --> G & H
+  E --> H
+";
+    let m1 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        dense_mermaid,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    let m2 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        dense_mermaid,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    assert_eq!(m1, m2);
+    assert!(!m1.contains("NaN") && !m1.contains("inf"));
+
+    let block_detour = "\
+block-beta
+  columns 3
+  a[\"A\"] b[\"B\"] c[\"C\"]
+  d[\"D\"] e[\"E\"] f[\"F\"]
+  a --> f
+  c --> d
+  a --> d
+";
+    let b1 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        block_detour,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    let b2 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        block_detour,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    assert_eq!(b1, b2);
+    assert!(!b1.contains("NaN") && !b1.contains("inf"));
+
+    let arch_src = "\
+architecture-beta
+  group api[API]
+  service gw(server)[Gateway] in api
+  service auth(server)[Auth] in api
+  service db(database)[DB]
+  service cache(database)[Cache]
+  gw:R -- L:auth
+  auth:B -- T:db
+  gw:B -- T:cache
+  cache:R -- L:db
+";
+    let a1 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        arch_src,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    let a2 = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        arch_src,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    assert_eq!(a1, a2);
+    assert!(!a1.contains("NaN") && !a1.contains("inf"));
+
+    let mut dot_force = String::from("graph Force {\n");
+    for i in 0..15 {
+        use std::fmt::Write;
+        let _ = writeln!(dot_force, "  n{i} -- n{};", (i + 3) % 15);
+    }
+    dot_force.push_str("}\n");
+    let df1 = render_diagram_with_limits(
+        DiagramLanguage::Dot,
+        &dot_force,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    let df2 = render_diagram_with_limits(
+        DiagramLanguage::Dot,
+        &dot_force,
+        &DiagramRenderOptions::default(),
+        &work_limits,
+    )
+    .unwrap();
+    assert_eq!(df1, df2);
+    assert!(!df1.contains("NaN") && !df1.contains("inf"));
+
+    // T6 svgbob constructive layout work overflow returns limit_exceeded + limit.max_layout_work
+    let mut bob_work = RenderLimits::default();
+    bob_work.max_layout_work = 50;
+    let bob_src = "+-------+     +-------+\n| Input | --> |  Out  |\n+-------+     +-------+";
+    let bob_val = validate_diagram_with_limits(DiagramLanguage::Svgbob, bob_src, &bob_work);
+    assert!(!bob_val.valid);
+    assert_eq!(bob_val.issues[0].code, "limit_exceeded");
+    assert_eq!(bob_val.issues[0].feature, Some("limit.max_layout_work"));
+    let bob_err = render_diagram_with_limits(
+        DiagramLanguage::Svgbob,
+        bob_src,
+        &DiagramRenderOptions::default(),
+        &bob_work,
+    )
+    .unwrap_err();
+    assert_eq!(bob_err.code(), "limit_exceeded");
+}
+
+#[test]
+fn custom_theme_applies_across_all_diagram_languages_without_registry_mutation() {
+    use charts_rs::{
+        DiagramLanguage, DiagramRenderOptions, list_diagram_languages, list_theme_name,
+        render_diagram, render_fingerprint, resolve_theme_value,
+    };
+    use std::sync::Arc;
+
+    let fp_before = render_fingerprint();
+    let themes_before = list_theme_name();
+
+    let custom = Arc::new(
+        resolve_theme_value(&serde_json::json!({
+            "extends": "dark",
+            "background_color": "#141923",
+            "series_colors": ["#10b981", "#f59e0b", "#60a5fa"]
+        }))
+        .unwrap(),
+    );
+
+    let mut opts = DiagramRenderOptions::default();
+    opts.theme = Some("nonexistent_when_overridden".to_string());
+    opts.custom_theme = Some(Arc::clone(&custom));
+
+    for info in list_diagram_languages() {
+        let sample = match info.language {
+            DiagramLanguage::Mermaid => "flowchart LR\n  A[Client] --> B[API]",
+            DiagramLanguage::Dot => "digraph G {\n  A -> B;\n}",
+            DiagramLanguage::Dbml => "Table users {\n  id int [pk]\n}",
+            DiagramLanguage::WaveDrom => r#"{ "signal": [{ "name": "clk", "wave": "p.." }] }"#,
+            DiagramLanguage::Svgbob => "+---+\n| A |\n+---+",
+            DiagramLanguage::PlantUml => "@startuml\nAlice -> Bob: Hi\n@enduml",
+            DiagramLanguage::C4 => {
+                "workspace {\n  model {\n    u = person \"User\"\n    s = softwareSystem \"App\"\n    u -> s \"Uses\"\n  }\n  views {\n    systemContext s {\n      include *\n    }\n  }\n}"
+            }
+            DiagramLanguage::D2 => "a -> b: calls",
+            other => panic!("unhandled language {other:?}"),
+        };
+        let svg = render_diagram(info.language, sample, &opts)
+            .unwrap_or_else(|e| panic!("custom_theme failed for {}: {e}", info.language));
+        assert!(
+            svg.contains("#141923"),
+            "{}: custom theme background #141923 missing in SVG",
+            info.language
+        );
+    }
+
+    // Mermaid themeVariables still overlay cleanly on top of custom_theme + adapters work too.
+    #[cfg(feature = "mermaid")]
+    {
+        let pie_svg = render_diagram(
+            DiagramLanguage::Mermaid,
+            "pie\n  \"A\" : 60\n  \"B\" : 40",
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            pie_svg.contains("#141923") && pie_svg.contains("#10B981"),
+            "{pie_svg}"
+        );
+
+        let tv_svg = render_diagram(
+            DiagramLanguage::Mermaid,
+            "%%{init: {'themeVariables': {'primaryColor': '#ec4899'}}}%%\nflowchart LR\n  A --> B",
+            &opts,
+        )
+        .unwrap();
+        assert!(tv_svg.contains("#141923"), "{tv_svg}");
+    }
+
+    assert_eq!(themes_before, list_theme_name());
+    assert_eq!(fp_before, render_fingerprint());
+}
+
+#[test]
+fn repair_diagram_and_with_limits_respect_feature_gates_and_limits() {
+    use charts_rs::{repair_diagram, repair_diagram_with_limits};
+
+    let sample_for = |lang: DiagramLanguage| -> &'static str {
+        match lang {
+            DiagramLanguage::Mermaid => "\u{feff}```mermaid\r\nflowchart LR\r\n  A --> B\r\n```",
+            DiagramLanguage::Dot => "\u{feff}```dot\r\ndigraph G {\r\n  A -> B;\r\n}\r\n```",
+            DiagramLanguage::Dbml => "\u{feff}```dbml\r\nTable u {\r\n  id int [pk]\r\n}\r\n```",
+            DiagramLanguage::WaveDrom => {
+                "\u{feff}```json\r\n{\"signal\": [{\"name\": \"clk\", \"wave\": \"p..\"}]}\r\n```"
+            }
+            DiagramLanguage::Svgbob => "\u{feff}```bob\r\n+---+\r\n| A |\r\n+---+\r\n```",
+            DiagramLanguage::PlantUml => {
+                "\u{feff}```puml\r\n@startuml\r\nA -> B: hi\r\n@enduml\r\n```"
+            }
+            DiagramLanguage::C4 => {
+                "\u{feff}```structurizr\r\nworkspace {\r\n  model {\r\n    u = person \"User\"\r\n  }\r\n}\r\n```"
+            }
+            DiagramLanguage::D2 => "\u{feff}```d2\r\nA -> B\r\n```",
+            _ => unreachable!("unhandled DiagramLanguage {lang}"),
+        }
+    };
+
+    let languages = [
+        (DiagramLanguage::Mermaid, cfg!(feature = "mermaid")),
+        (DiagramLanguage::Dot, cfg!(feature = "dot")),
+        (DiagramLanguage::Dbml, cfg!(feature = "dbml")),
+        (DiagramLanguage::WaveDrom, cfg!(feature = "wavedrom")),
+        (DiagramLanguage::Svgbob, cfg!(feature = "svgbob")),
+        (DiagramLanguage::PlantUml, cfg!(feature = "plantuml")),
+        (DiagramLanguage::C4, cfg!(feature = "c4")),
+        (DiagramLanguage::D2, cfg!(feature = "d2")),
+    ];
+
+    for (lang, enabled) in languages {
+        let raw = sample_for(lang);
+        let outcome = repair_diagram(lang, raw);
+        let outcome_limits = repair_diagram_with_limits(lang, raw, &RenderLimits::default());
+        assert_eq!(outcome.source, outcome_limits.source);
+        assert_eq!(outcome.applied_fixes, outcome_limits.applied_fixes);
+
+        if enabled {
+            assert!(
+                outcome.applied_fixes.iter().any(|f| f.code == "strip_bom")
+                    && outcome
+                        .applied_fixes
+                        .iter()
+                        .any(|f| f.code == "normalize_crlf")
+                    && outcome
+                        .applied_fixes
+                        .iter()
+                        .any(|f| f.code == "strip_markdown_fence"),
+                "{lang}: expected BOM/CRLF/fence repairs, got {:?}",
+                outcome.applied_fixes
+            );
+            assert!(
+                outcome
+                    .remaining
+                    .iter()
+                    .all(|d| d.severity != DiagramSeverity::Error),
+                "{lang}: unexpected remaining errors: {:?}",
+                outcome.remaining
+            );
+            // Repaired source should be idempotent and render cleanly.
+            let second = repair_diagram(lang, &outcome.source);
+            assert!(
+                second.applied_fixes.is_empty(),
+                "{lang}: repair was not idempotent: {:?}",
+                second.applied_fixes
+            );
+            assert!(
+                charts_rs::render_diagram(lang, &outcome.source, &DiagramRenderOptions::default(),)
+                    .is_ok()
+            );
+
+            let mut tiny_limits = RenderLimits::default();
+            tiny_limits.max_diagram_source = 4;
+            let limited = repair_diagram_with_limits(lang, raw, &tiny_limits);
+            assert!(
+                limited
+                    .remaining
+                    .iter()
+                    .any(|d| d.code == "limit_exceeded" || d.code == "input_too_large"),
+                "{lang}: expected limit diagnostic, got {:?}",
+                limited.remaining
+            );
+        } else {
+            assert!(
+                outcome
+                    .remaining
+                    .iter()
+                    .any(|d| d.code == "feature_disabled"),
+                "{lang}: expected feature_disabled diagnostic, got {:?}",
+                outcome.remaining
+            );
+        }
+    }
+
+    // PlantUML C4 stdlib should succeed via `DiagramLanguage::PlantUml` when
+    // `c4` is enabled and return `feature_disabled` when `c4` is disabled.
+    #[cfg(feature = "plantuml")]
+    {
+        let puml_c4 = "@startuml\n!include <C4/C4_Context>\nPerson(u, \"User\")\n@enduml";
+        #[cfg(feature = "c4")]
+        {
+            assert!(validate_diagram(DiagramLanguage::PlantUml, puml_c4).valid);
+            let svg = render_diagram(
+                DiagramLanguage::PlantUml,
+                puml_c4,
+                &DiagramRenderOptions::default(),
+            )
+            .unwrap();
+            assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
+        }
+        #[cfg(not(feature = "c4"))]
+        {
+            let v = validate_diagram(DiagramLanguage::PlantUml, puml_c4);
+            assert!(!v.valid);
+            assert!(
+                v.issues.iter().any(|d| d.code == "feature_disabled"),
+                "{:?}",
+                v.issues
+            );
+            let err = render_diagram(
+                DiagramLanguage::PlantUml,
+                puml_c4,
+                &DiagramRenderOptions::default(),
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), "feature_disabled");
+            assert!(err.to_string().contains("plantuml"));
+        }
+    }
 }

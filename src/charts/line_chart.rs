@@ -112,8 +112,22 @@ impl LineChart {
         LineChart::new_with_theme(series_list, x_axis_data, &get_default_theme_name())
     }
     /// Converts line chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Converts line chart to svg.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -152,7 +166,7 @@ impl LineChart {
         // line point
         let y_axis_values_list = layout.y_axis_values();
         let max_height = layout.max_height;
-        let series_labels_list = self.render_line(
+        let (series_labels_list, line_anim_css) = self.render_line(
             layout.plot(),
             &line_series_list,
             &y_axis_values_list,
@@ -181,23 +195,12 @@ impl LineChart {
             max_height,
         );
 
-        let mut css = String::new();
-        if let Some(ref anim) = self.animation {
-            let series_count = self.series_list.len();
-            css.push_str("@keyframes line-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}");
-            for i in 0..series_count {
-                let delay = i as u32 * anim.delay;
-                css.push_str(&format!(
-                    " .line-anim-{}{{stroke-dasharray:1;stroke-dashoffset:1;\
-                     animation:line-draw {}ms {} {}ms forwards}}",
-                    i,
-                    anim.duration,
-                    anim.safe_easing(),
-                    delay
-                ));
-            }
+        let mut css = line_anim_css;
+        if !css.is_empty() {
+            css.push(' ');
+            css.push_str(REDUCED_MOTION_STYLE);
         }
-        if self.tooltip.show {
+        if self.tooltip.show && !self.tooltip.title_only {
             if !css.is_empty() {
                 css.push(' ');
             }

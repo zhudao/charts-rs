@@ -10,7 +10,7 @@ a word of explanation, fonts and output. Every JSON key is listed in the
 - [Building a chart](#building-a-chart): [in Rust](#in-rust),
   [from JSON](#from-json), [the same options on both paths](#options-in-rust-and-in-json),
   [runnable examples](#runnable-examples)
-- [Output](#output): [images](#images), [compact SVG](#compact-svg)
+- [Output](#output): [images](#images), [compact SVG](#compact-svg), [request-scoped inline themes](#request-scoped-inline-themes), [glyph outlines (`text_as_paths`)](#self-contained-glyph-paths-text_as_paths), [adaptive light/dark SVGs (`dark_theme`)](#adaptive-lightdark-svgs-dark_theme)
 - [Data and labels](#data-and-labels): [null points](#null-data-points),
   [label formatters](#label-formatters), [overlapping labels](#overlapping-data-labels),
   [copyright lines and watermarks](#copyright-lines-and-watermarks)
@@ -22,8 +22,9 @@ a word of explanation, fonts and output. Every JSON key is listed in the
   [chord](#chord-chart), [gantt](#gantt-chart), [map](#map-chart),
   [lines](#lines-chart), [bullet](#bullet-chart), [stat](#stat-chart),
   [timeline](#timeline-chart), [violin](#violin-plot),
+  [ridgeline](#ridgeline-plot), [icicle and flame graph](#icicle-and-flame-graph),
   [slope chart](#slope-chart-and-endpoint-labels),
-  [word cloud](#word-cloud),
+  [venn diagram](#venn-diagram), [word cloud](#word-cloud),
   [sparklines in a table](#sparklines-in-a-table),
   [charts one above the other](#charts-one-above-the-other),
   [grid layout](#grid-layout),
@@ -40,6 +41,9 @@ a word of explanation, fonts and output. Every JSON key is listed in the
   [Source-format transpilers](#source-format-transpilers)
 - [Command line](#command-line): [Markdown documents](#markdown-documents)
 - [Fonts](#fonts)
+- [Resource limits](#resource-limits)
+- [Error codes and feature tags](#error-codes-and-feature-tags)
+- [Deterministic input repair](#deterministic-input-repair)
 - [Development](#development)
 
 ## Building a chart
@@ -141,7 +145,7 @@ svg_to_png(&bar_chart.svg().unwrap()).unwrap();
 
 ### Options in Rust and in JSON
 
-The options are the same on both paths, and this README names them by their
+The options are the same on both paths, and this guide names them by their
 JSON key. In Rust the shared ones are grouped by what they belong to —
 `title`, `sub_title`, `legend`, `x_axis`, `grid`, `series`, `tooltip` — and a
 JSON key is the path of the field joined with `_`:
@@ -217,6 +221,63 @@ let png = svg_to_png_with_size(&svg, Some(800), None).unwrap();
 let (w, h, rgba) = svg_to_rgba(&svg, Some(800), None).unwrap();
 ```
 
+For multi-tenant services or bounded exports (`raster` feature), pass
+[`RasterOptions`](https://docs.rs/charts-rs) to `svg_to_rgba_with`,
+`svg_to_png_with`, `svg_to_jpeg_with`, `svg_to_webp_with`, or `svg_to_avif_with`
+(the legacy `svg_to_rgba` / `svg_to_*` / `svg_to_*_with_size` helpers stay
+unbounded on `max_pixels` for backward compatibility):
+
+| `RasterOptions` field | Default | Meaning |
+|---|---|---|
+| `scale` | `1.0` | HiDPI multiplier applied after resolving `width`/`height` (`(0.0, 4.0]`) |
+| `width` | `None` | Optional base width in pixels before `scale` (preserves aspect if `height` is `None`) |
+| `height` | `None` | Optional base height in pixels before `scale` (preserves aspect if `width` is `None`) |
+| `max_pixels` | `16_777_216` (`DEFAULT_MAX_RASTER_PIXELS`) | Pre-allocation `out_width * out_height` ceiling (`limit_exceeded` / `limit.max_pixels`) |
+| `background` | `None` | Optional [`Color`](https://docs.rs/charts-rs) painted behind the SVG before rasterizing |
+
+### Vector PDF
+
+Enable the `pdf` feature (independent of `raster` and `image-encoder`) to convert any chart or diagram SVG into a pure-vector PDF document via `krilla` + `krilla-svg`:
+
+```toml
+[dependencies]
+charts-rs = { version = "2", features = ["pdf"] }
+```
+
+```rust
+# #[cfg(feature = "pdf")]
+# {
+use charts_rs::{BarChart, PdfOptions, svg_to_pdf, svg_to_pdf_with};
+
+let chart = BarChart::from_json(
+    r###"{"series_list": [{"name": "Email", "data": [120, 132, 101]}], "x_axis_data": ["Mon", "Tue", "Wed"]}"###,
+)
+.unwrap();
+let svg = chart.svg().unwrap();
+
+let pdf = svg_to_pdf(&svg).unwrap();
+assert!(pdf.starts_with(b"%PDF-1."));
+
+let mut opts = PdfOptions::default();
+opts.scale = 0.75;
+let scaled = svg_to_pdf_with(&svg, &opts).unwrap();
+assert!(scaled.starts_with(b"%PDF-1."));
+# }
+```
+
+`svg_to_pdf_with_size(&svg, width, height)` scales by integer point dimensions while preserving aspect ratio if only one side is given, and `svg_to_pdf_with(&svg, &PdfOptions)` exposes full page and serialization controls:
+
+| `PdfOptions` field | Default | Meaning |
+|---|---|---|
+| `width` | `None` | Optional base page width in points before `scale` (preserves aspect if `height` is `None`) |
+| `height` | `None` | Optional base page height in points before `scale` (preserves aspect if `width` is `None`) |
+| `scale` | `1.0` | Positive finite scale multiplier applied after resolving `width`/`height` |
+| `max_page_size` | `14_400.0` (`DEFAULT_MAX_PDF_PAGE_SIZE`) | Maximum allowed page width or height in points (`limit_exceeded` / `limit.max_page_size`) |
+| `background` | `None` | Optional [`Color`](https://docs.rs/charts-rs) painted across the page before drawing the SVG |
+| `embed_text` | `true` | Embed text as selectable PDF fonts (`true`) or outline glyphs as vector paths (`false`) |
+| `filter_scale` | `4.0` | Bitmap scale multiplier used when SVG filters require rasterization |
+| `compress` | `true` | Deflate-compress PDF content streams |
+
 ### Compact SVG
 
 `chart.compact = true` (JSON `"compact": true`) writes the SVG the way an
@@ -225,6 +286,117 @@ grid lines and ticks merged into single paths, shared attributes hoisted onto
 groups, defaults and long hex colors dropped. The picture is the same and the
 file is typically 20–30% smaller. The same rewrite is available as
 `charts_rs::compact_svg(&svg)` for output you already have.
+
+### Request-scoped inline themes
+
+For multi-tenant servers or one-off brand palettes where you must not mutate the
+process-global [`add_theme`](https://docs.rs/charts-rs) registry, `"theme"` in JSON accepts an inline object with optional `"extends"` plus any [`Theme`](https://docs.rs/charts-rs) override fields. In Rust, use `resolve_theme_value` or pass `DiagramRenderOptions.custom_theme` (`Arc<Theme>`):
+
+```rust
+use std::sync::Arc;
+use charts_rs::{
+    DiagramLanguage, DiagramRenderOptions, render_chart_from_value, render_diagram,
+    resolve_theme_value,
+};
+
+let bar_svg = render_chart_from_value(
+    "bar",
+    &serde_json::json!({
+        "theme": { "extends": "dark", "background_color": "#0f172a" },
+        "x_axis_data": ["A"],
+        "series_list": [{ "name": "S", "data": [10] }]
+    }),
+)
+.unwrap();
+assert!(bar_svg.contains("#0F172A") || bar_svg.contains("#0f172a"));
+
+let theme = Arc::new(resolve_theme_value(&serde_json::json!({
+    "extends": "dark",
+    "background_color": "#0f172a",
+    "series_colors": ["#38bdf8", "#a855f7"]
+})).unwrap());
+let mut opts = DiagramRenderOptions::default();
+opts.custom_theme = Some(theme);
+if cfg!(feature = "dot") {
+    let svg = render_diagram(DiagramLanguage::Dot, "digraph { A -> B }", &opts).unwrap();
+    assert!(svg.contains("#0F172A") || svg.contains("#0f172a"));
+}
+```
+
+### Self-contained glyph paths (`text_as_paths`)
+
+Set `"text_as_paths": true` in JSON (or `chart.text_as_paths = true` / `DiagramRenderOptions.text_as_paths = true`) across any core chart, `MultiChart`, or diagram language to convert every `<text>` / `<tspan>` into self-contained `<path>` outlines using the registered TTF/OTF/TTC fonts wrapped in `<g aria-label="...">` for accessibility while preserving `transform`, hover tooltip classes (`.ct-trigger` / `.ct-tip`), `role="img"`, and `<title>`. Root `font-family` attributes are omitted so clients without matching fonts render identically without fallback metrics drift.
+
+```rust
+use charts_rs::render_chart_from_value;
+
+let svg = render_chart_from_value(
+    "bar",
+    &serde_json::json!({
+        "text_as_paths": true,
+        "title_text": "Revenue & Growth",
+        "x_axis_data": ["Q1", "Q2"],
+        "series_list": [{ "name": "Sales", "data": [120, 180] }]
+    }),
+)
+.unwrap();
+assert!(!svg.contains("<text"));
+assert!(svg.contains(r#"aria-label="Revenue &amp; Growth""#));
+```
+
+### Adaptive light/dark SVGs (`dark_theme`)
+
+Pass `"dark_theme": "dark"` or a color-only override object (`{"extends": "dark", "background_color": "#0b1120", ...}`) alongside your light `theme` (or `DiagramRenderOptions.dark_theme` / `resolve_dark_theme_value`) to emit a single SVG containing `@media (prefers-color-scheme: dark)` CSS classes across all 32 data charts, `MultiChart`, and all 8 diagram languages. Both light and dark themes must share identical non-color geometry and layout so SVG DOM structures align 1:1 (non-color keys inside `"dark_theme"` fail validation; incompatible registered themes return `dark_theme_incompatible`). Note that raster export (`svg_to_png` / `svg_to_jpeg` / `svg_to_webp` / `svg_to_avif`) uses `resvg`'s light-mode CSS evaluation and renders in light mode, and `@media (prefers-color-scheme: dark)` responds to OS/browser preference rather than manual webpage switches.
+
+```rust
+use charts_rs::render_chart_from_value;
+
+let svg = render_chart_from_value(
+    "bar",
+    &serde_json::json!({
+        "theme": "light",
+        "dark_theme": { "extends": "dark", "background_color": "#0f172a" },
+        "x_axis_data": ["A", "B"],
+        "series_list": [{ "name": "S", "data": [10, 20] }]
+    }),
+)
+.unwrap();
+assert!(svg.contains("@media (prefers-color-scheme: dark)"));
+```
+
+### Hover tooltips (`tooltip_show`)
+
+Set `"tooltip_show": true` in JSON (or `chart.tooltip.show = true` / `DiagramRenderOptions.tooltip_show = true`) to attach native `<title>` metadata across every chart and diagram:
+
+- On 30 of the **32 core chart types** (including `lines`), `"tooltip_show": true` emits pure-CSS hover triggers (`.ct-trigger`), native `<title>` accessibility elements, and adjacent `.ct-tip` readout labels without requiring JavaScript (style the hover readout with `tooltip_font_size`, `tooltip_font_color`, and `tooltip_font_weight`; named `lines` flows also retain arrowhead `<title>` metadata when `tooltip_show` is `false`). Among the remaining two core charts, `stat` emits native `<title>` elements on cards when `tooltip_show` is `true` (no `.ct-tip`), and `table` does not support `tooltip_show`.
+- Across all **8 diagram languages** (`mermaid`, `dot`, `dbml`, `wavedrom`, `svgbob`, `plantuml`, `c4`, `d2`), `"tooltip_show": true` emits native `<title>` tags on nodes, containers, and labeled edges (without floating `.ct-tip` text overlays and deduplicated against `<a href>` link tooltips).
+
+### Entrance animations (`animation`)
+
+Set `"animation": true` (or an object `{ "duration_ms": 600, "stagger_ms": 30, "easing": "ease-out" }`; legacy keys `duration` and `delay` remain supported) on any core chart, `MultiChart` (inherited by children that do not explicitly set or disable `animation`), or diagram language (`DiagramRenderOptions.animation`):
+
+- Animations use pure CSS `@keyframes` (line series stroke-draw by precomputed arc length, bar/waterfall/bullet growth from baseline, and staggered topological/depth/chronological fade-ins with total stagger capped at `1200` ms).
+- `@media (prefers-reduced-motion:reduce){*{animation:none!important}}` is automatically injected whenever animation styles are emitted.
+- Because base SVG attributes represent the final resting frame (no static `opacity: 0` or `stroke-dashoffset` outside `@keyframes`), rasterizing animated SVGs with `svg_to_png` / `svg_to_rgba` yields **0-pixel difference** vs. static renders.
+
+```rust
+use charts_rs::render_chart_from_value;
+
+let svg = render_chart_from_value(
+    "bar",
+    &serde_json::json!({
+        "animation": { "duration_ms": 500, "stagger_ms": 40, "easing": "ease-out" },
+        "tooltip_show": true,
+        "x_axis_data": ["Q1", "Q2"],
+        "series_list": [{ "name": "Revenue", "data": [120, 180] }]
+    }),
+)
+.unwrap();
+assert!(svg.contains("@keyframes"));
+assert!(svg.contains("prefers-reduced-motion:reduce"));
+assert!(svg.contains("ct-trigger"));
+assert!(svg.contains("<title>"));
+```
 
 ## Data and labels
 
@@ -855,6 +1027,61 @@ assert!(svg.contains("<polygon"));
 Set `"inner_box_show": false` to hide the inner IQR bar and median dot, or
 `"bandwidth"` (in axis units) to override Silverman's rule of thumb.
 
+### Ridgeline plot
+
+Set `"box_style": "ridgeline"` (or `chart.box_style = BoxPlotStyle::Ridgeline`)
+to stack smooth 1D KDE curves horizontally across categories or series, with
+`"ridgeline_overlap"` (`0.0..=1.0`, default `0.5`) controlling peak overlap:
+
+<p align="center">
+  <img src="../asset/image/box-plot-ridgeline.png" width="75%" alt="Service latency ridgeline plot">
+</p>
+
+```rust
+use charts_rs::{BoxPlotChart, BoxPlotStyle, ViolinSeries};
+
+let mut chart = BoxPlotChart::new_violin(
+    vec![
+        ViolinSeries::new("Gateway", vec![vec![10.0, 12.0, 14.0, 16.0, 19.0]]),
+        ViolinSeries::new("Checkout", vec![vec![24.0, 28.0, 31.0, 35.0, 42.0]]),
+    ],
+    vec!["Latency".to_string()],
+);
+chart.box_style = BoxPlotStyle::Ridgeline;
+chart.ridgeline_overlap = 0.55;
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<polygon"));
+```
+
+### Icicle and flame graph
+
+Set `"layout": "icicle"` on `SunburstChart` to switch from concentric polar
+rings to rectangular hierarchy bands (`"icicle_orient": "top_down"` default, or
+`"bottom_up"` for flame graphs). You can pass either structured `series_data`
+or `perf` / `inferno` `folded` stacks directly:
+
+<p align="center">
+  <img src="../asset/image/sunburst-icicle.png" width="49%" alt="Top-down icicle hierarchy">
+  <img src="../asset/image/sunburst-flame.png" width="49%" alt="Bottom-up CPU flame graph from folded stacks">
+</p>
+
+```rust
+use charts_rs::{IcicleOrient, SunburstChart, SunburstLayout};
+
+let chart = SunburstChart::from_json(
+    r#"{
+        "layout": "icicle",
+        "icicle_orient": "bottom_up",
+        "folded": "main;parse_json 120\nmain;render_svg 180"
+    }"#,
+)
+.unwrap();
+assert_eq!(chart.layout, SunburstLayout::Icicle);
+assert_eq!(chart.icicle_orient, IcicleOrient::BottomUp);
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<rect"));
+```
+
 ### Slope chart and endpoint labels
 
 Setting `"end_label": "both"` (or `"end"` / `"start"`) on a `LineChart` labels
@@ -882,6 +1109,41 @@ chart.legend.show = Some(false);
 let svg = chart.svg().unwrap();
 assert!(svg.contains("PostgreSQL 49%"));
 ```
+
+### Venn diagram
+
+A Venn diagram renders 1 to 3 overlapping sets and their intersection counts using
+proportional (default) or equal-radius circles in the `venn.js` `{sets, value}`
+format:
+
+<p align="center">
+  <img src="../asset/image/venn.png" width="60%" alt="Venn diagram of active users by platform">
+</p>
+
+```rust
+use charts_rs::{VennChart, VennData};
+
+let mut chart = VennChart::new(vec![
+    VennData::from((vec!["Web"], 48.0)),
+    (vec!["Mobile"], 38.0).into(),
+    (vec!["CLI"], 24.0).into(),
+    (vec!["Web", "Mobile"], 16.0).into(),
+    (vec!["Web", "CLI"], 9.0).into(),
+    (vec!["Mobile", "CLI"], 6.0).into(),
+    (vec!["Web", "Mobile", "CLI"], 3.0).into(),
+]);
+chart.title.text = "Active Users by Platform (k)".to_string();
+let svg = chart.svg().unwrap();
+assert!(svg.contains("<circle"));
+```
+
+- Set `"proportional": false` to draw classic equal-radius circles instead of
+  area-proportional overlaps.
+- Customize fill opacity and outlines with `fill_opacity` (`0.0..=1.0`),
+  `stroke_width`, `label_show`, per-region `label`, `color`, and
+  `value_formatter` (`{c}` / `{t}`).
+- Inputs naming 4 or more distinct sets are rejected with `out_of_range` and a
+  suggestion to switch to `"table"` or `"heatmap"`.
 
 ### Word cloud
 
@@ -1038,12 +1300,14 @@ assert!(svg.starts_with("<svg"));
 
 ### Mermaid diagrams
 
-Enable the optional `mermaid` feature in `Cargo.toml` to render Mermaid diagrams
-(`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`,
+Enable the optional `mermaid` feature in `Cargo.toml` to render all 21 canonical Mermaid diagram types
+(`flowchart` / `graph`, `sequenceDiagram`, `stateDiagram-v2` / `stateDiagram`,
 `classDiagram` / `classDiagram-v2`, `erDiagram`, `mindmap`, `quadrantChart`,
-`pie`, `gantt`, `sankey-beta`, `xychart-beta`, `radar-beta` / `radar`,
-`treemap-beta` / `treemap`, `timeline`, `packet-beta` / `packet`, `kanban`,
-`gitGraph`, `block-beta` / `block`, and `architecture-beta` / `architecture`) to pure SVG without a browser:
+`pie`, `gantt`, `sankey-beta` / `sankey`, `xychart-beta` / `xychart`,
+`radar-beta` / `radar`, `treemap-beta` / `treemap`, `timeline`,
+`packet-beta` / `packet`, `kanban`, `gitGraph`, `block-beta` / `block`,
+`architecture-beta` / `architecture`, `journey`, and `requirementDiagram` — plus
+`C4Context`..`C4Deployment` when the `c4` feature is also enabled) to pure SVG without a browser:
 
 ```toml
 [dependencies]
@@ -1091,12 +1355,12 @@ let _themed_svg = chart.svg().unwrap();
 ```
 
 - **Auto-sizing & scaling**: `flowchart`, `sequenceDiagram`, `stateDiagram`,
-  `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, and `architecture-beta` size automatically to fit the
+  `classDiagram`, `erDiagram`, `mindmap`, `packet-beta`, `kanban`, `gitGraph`, `block-beta`, `architecture-beta`, `journey`, and `requirementDiagram` size automatically to fit the
   diagram when `width` and `height` are `0.0`; setting either scales
   proportionally via `viewBox`.
 - **Validation & diagnostics**: `mermaid_validate(source)` runs preprocessing,
   syntax parsing, and semantic checks (such as Sankey cycle detection and
-  all-zero Pie validation) across all 19 diagram types, returning line-numbered
+  all-zero Pie validation) across all 21 diagram types, returning line-numbered
   `Error::Mermaid` diagnostics with typo suggestions (e.g. `stateDiagram-v3` ->
   `stateDiagram-v2`, or `->>` inside a flowchart).
 - **Frontmatter & `%%{init}%%` config passthrough**: supports `title`,
@@ -1467,10 +1731,10 @@ charts-rs --check docs/*.mmd
 
 Run `charts-rs --help` for the full flag list (`-i`/`--input`, `-o`/`--output`, `-e`/`--outputFormat`, `--type`, `--language`, `--source-format`, `--check`, `-t`/`--theme`, `-w`/`--width`, `-H`/`--height`, `-b`/`--backgroundColor`, `-s`/`--scale`, `-c`/`--configFile`, `--font`, `--font-family`, `-q`/`--quiet`, `--list-types`, `--list-languages`, `--list-themes`).
 
-- **Input & output detection**: `.mmd`/`.mermaid` files are treated as Mermaid; `.dot`/`.gv` as Graphviz DOT; `.dbml` as DBML; `.puml`/`.plantuml`/`.iuml`/`.pu` as PlantUML; `.dsl`/`.c4` as C4; `.d2` as D2; `.bob`/`.svgbob` as svgbob; `.json` as JSON (`--type` sets the chart type when the document has no `"type"` key; pass `--language wavedrom` for WaveDrom JSON files); `--source-format <fmt>` transpiles structured input (`sql_ddl`, `markdown_outline`, `json`, `open_api`, `json_schema`, `graphql_sdl`, `protobuf`, `cargo_metadata`, `go_mod_graph`, `package_lock`) before rendering; `-` (stdin) and unknown extensions parse as JSON when trimmed text starts with `{`, as DOT when the first non-comment statement matches `[strict] digraph` or `[strict] graph [id]? {`, and otherwise as Mermaid (unless `--language` is passed). Without `-o`, files write to `<input>.<ext>` (such as `flow.mmd.svg`), while stdin writes to stdout. Output format comes from `-e` first, then the extension of `-o` (`.svg`, `.png`, `.jpg`/`.jpeg`, `.webp`, `.avif`).
+- **Input & output detection**: `.mmd`/`.mermaid` files are treated as Mermaid; `.dot`/`.gv` as Graphviz DOT; `.dbml` as DBML; `.wavedrom` as WaveDrom; `.puml`/`.plantuml`/`.iuml`/`.pu` as PlantUML; `.dsl`/`.c4` as C4; `.d2` as D2; `.bob`/`.svgbob` as svgbob; `.json` as JSON (`--type` sets the chart type when the document has no `"type"` key; pass `--language wavedrom` for WaveDrom `.json` files); `--source-format <fmt>` transpiles structured input (`sql_ddl`, `markdown_outline`, `json`, `open_api`, `json_schema`, `graphql_sdl`, `protobuf`, `cargo_metadata`, `go_mod_graph`, `package_lock`) before rendering; `-` (stdin) and unknown extensions parse as JSON when trimmed text starts with `{`, as DOT when the first non-comment statement matches `[strict] digraph` or `[strict] graph [id]? {`, and otherwise as Mermaid (unless `--language` is passed). Without `-o`, files write to `<input>.<ext>` (such as `flow.mmd.svg`), while stdin writes to stdout. Output format comes from `-e` first, then the extension of `-o` (`.svg`, `.pdf`, `.png`, `.jpg`/`.jpeg`, `.webp`, `.avif`).
 - **Option precedence**: `-c` config object < input document < CLI flags. Top-level CLI overrides (`-t`, `-w`, `-H`, `-b`/`--backgroundColor`, `--font-family`) work for every `charts-rs` chart type as well as all 8 diagram languages.
 - **Exit status**: `0` on success, `1` on invalid input, validation failure, render error or IO error, and `2` on CLI usage errors.
-- **Differences from `mmdc`**: `-t`/`--theme` selects `charts-rs` themes (`--list-themes`), with `default` mapped to `light`; `-c` merges `charts-rs` JSON chart options rather than Mermaid JS config (use YAML frontmatter or `%%{init}%%` inside `.mmd` files for Mermaid settings); `--watch`, prebuilt binaries / Homebrew / Docker, `-C` CSS, `-p` puppeteer config, and PDF output are not included.
+- **Differences from `mmdc`**: `-t`/`--theme` selects `charts-rs` themes (`--list-themes`), with `default` mapped to `light`; `-c` merges `charts-rs` JSON chart options rather than Mermaid JS config (use YAML frontmatter or `%%{init}%%` inside `.mmd` files for Mermaid settings); `--watch`, prebuilt binaries / Homebrew / Docker, `-C` CSS, and `-p` puppeteer config are not included. Passing `-o out.pdf` or `-e pdf` exports vector PDF (`-s` scales the PDF page dimensions), and Markdown mode supports `-e pdf` for external PDF assets.
 
 ### Markdown documents
 
@@ -1533,7 +1797,7 @@ in: `"font_family": "PingFang SC"` and `"苹方-简"` are the same font. Every
 face of a collection (`.ttc`) is registered, and text is measured with the
 regular face of a family. `get_font_families()` lists the names. Duplicate font
 buffers are deduplicated by content so repeated calls do not keep extra copies
-in memory, and the raster pipeline (`raster` feature / `svg_to_rgba`) shares
+in memory, and both the raster (`raster` feature / `svg_to_rgba`) and PDF (`pdf` feature / `svg_to_pdf`) pipelines share
 the same underlying font bytes via `Arc`.
 
 A `font_family` that is not registered is still written to the SVG (the
@@ -1548,6 +1812,290 @@ if your service runs its own encoder so it shares the same font database) and
 expose `get_font_families()` to clients or MCP tools. Without loaded CJK fonts,
 text width measurement falls back to `Roboto` (producing inaccurate label
 spacing) and raster export (`png`, etc.) may render missing glyphs.
+
+## Resource limits
+
+When rendering untrusted JSON, diagram DSLs, or structured source inputs in a multi-tenant service or MCP server, pass a [`RenderLimits`](https://docs.rs/charts-rs) to the bounded APIs (`validate_chart_json_with_limits`, `render_chart_from_json_with_limits`, `render_chart_from_value_with_limits`, `validate_diagram_with_limits`, `render_diagram_with_limits`, `convert_source_with_limits`, and `convert_and_render_source_with_limits`), [`RasterOptions`](https://docs.rs/charts-rs) to `svg_to_*_with`, and [`PdfOptions`](https://docs.rs/charts-rs) to `svg_to_pdf_with`.
+
+Un-limited entry points (`render_chart_from_json`, `render_diagram`, `convert_source`, `<Chart>::svg`, and `svg_to_png`) intentionally retain each backend's legacy bounds so existing callers are never tightened.
+
+```rust
+use charts_rs::{
+    DiagramLanguage, RenderLimits, render_chart_from_value_with_limits,
+    validate_chart_json_with_limits, validate_diagram_with_limits,
+};
+
+let mut limits = RenderLimits::default();
+limits.max_nodes = 2;
+limits.max_svg_bytes = 256 * 1024;
+
+let doc = serde_json::json!({
+    "nodes": [{"name": "A"}, {"name": "B"}, {"name": "C"}],
+    "links": [{"source": "A", "target": "B"}]
+});
+let issues = validate_chart_json_with_limits("graph", &doc, &limits).unwrap();
+assert_eq!(issues[0].code, "limit_exceeded");
+assert_eq!(issues[0].feature, Some("limit.max_nodes"));
+
+assert!(render_chart_from_value_with_limits("graph", &doc, &limits).is_err());
+
+if cfg!(feature = "dot") {
+    let val = validate_diagram_with_limits(
+        DiagramLanguage::Dot,
+        "digraph G { A -> B; B -> C; }",
+        &limits,
+    );
+    assert!(!val.valid);
+    assert_eq!(val.issues[0].code, "limit_exceeded");
+    assert_eq!(val.issues[0].feature, Some("limit.max_nodes"));
+}
+```
+
+### Default `RenderLimits` & field mapping
+
+| Field | Default | What it bounds |
+|---|---|---|
+| `max_json_bytes` | `1 MiB` (`1_048_576`) | JSON chart payloads & JSON `sources` (`json`, `open_api`, `json_schema`, `cargo_metadata`, `package_lock`) |
+| `max_canvas_side` | `8192.0` | Chart or diagram `width` and `height` in pixels |
+| `max_data_points` | `100_000` | Total elements across all JSON arrays (also caps `apply_stack_percent` index vector length) |
+| `max_*_source` | `64 KiB` (`65_536`) | Embedded `source` string inside JSON `mermaid` / `dot` / `dbml` / `wavedrom` / `svgbob` / `c4` / `plantuml` / `d2` charts |
+| `max_diagram_source` | `64 KiB` (`65_536`) | Standalone diagram source (`validate_diagram_with_limits` / `render_diagram_with_limits`) and non-JSON `sources` (`sql_ddl`, `markdown_outline`, `graphql_sdl`, `protobuf`, `go_mod_graph`) |
+| `max_nodes` | `2_000` | Nodes / participants / entities / blocks / tasks / tree nodes / words / bins / pixels-per-cell budget (accumulated across `multi` child charts) |
+| `max_edges` | `8_000` | Edges / transitions / relations / refs / non-border svgbob connectors / DBML columns + refs (accumulated across `multi` child charts) |
+| `max_nesting_depth` | `64` | Hierarchical container, subgraph, composite state, boundary, signal group, JSON5/JSON tree, and DDL/SDL/Proto nesting |
+| `max_layout_work` | `2_000_000` | Deterministic integer step budget (never wall-clock): early-stop on iterative layout/placement, `limit_exceeded` on constructive KDE/chord/svgbob work |
+| `max_svg_bytes` | `16 MiB` (`16_777_216`) | Final emitted SVG string byte length across `*_with_limits` renderers |
+
+Backend-specific resource mappings:
+
+| Domain / Language | `max_nodes` | `max_edges` | `max_nesting_depth` | `max_layout_work` behavior |
+|---|---|---|---|---|
+| **Data charts & `MultiChart`** | `graph` / `sankey` / `chord` nodes, `tree` / `treemap` / `sunburst` (`series_data` & `folded` lines/trie nodes), `word_cloud` valid words, `venn` entries/sets, `histogram` bins (summed across `multi` children; measurement passes do not double-count) | `graph` / `sankey` / `chord` links (summed across `multi`) | Recursive JSON, `series_data` tree & `folded` stack depth | Iterative force (`graph`) / relaxation (`sankey`, `venn`) / spiral (`word_cloud`) stop early and render; constructive `scatter` 2D KDE, `box_plot` violin/ridgeline 1D KDE, and `chord` abort with `limit_exceeded` |
+| **`sources` (10 formats)** | Unique packages / tables / types / classes / modules / outline items / JSON values (`cargo_metadata`, `package_lock`, `go_mod_graph`, `sql_ddl`, `open_api`, `json_schema`, `graphql_sdl`, `protobuf`, `markdown_outline`, `json`) | Deduplicated FKs / dependencies / associations / outline links | JSON depth, bracketed types, nested Protobuf messages, outline hierarchy | Deterministic O(V + E) transpilation |
+| **`mermaid` (21 types)** | Nodes, participants, boxes, states, classes, entities, commits (`gitGraph` capped at `min(max_nodes, 2000)`), blocks, services/groups, points, slices, tasks, journey steps/actors, requirements/elements | Edges, messages, transitions, relations, links, `after` dependencies, requirement relationships | `subgraph`, frame (`alt`/`loop`/etc.), composite state, `namespace`, nested `block`, `architecture` group chain, `mindmap` / `treemap` depth, `journey` sections, `requirementDiagram` elements | Sugiyama (`flowchart`/`state`/`class`/`er`/`requirementDiagram`) & port/Hanan routers (`architecture`/`block`) stop early and render cleanly with deterministic L/Z fallbacks |
+| **`dot`** | Declared/referenced graph nodes | Directed/undirected edges | Nested `subgraph` scope depth & HTML `<...>` label nesting | Sugiyama (`digraph`) & force boxes (`graph` / `neato`) stop optimization early and render deterministically |
+| **`plantuml`** | Participants, boxes, classes, notes, namespaces, states, activity/component nodes, mindmap/WBS nodes, Gantt tasks | Messages, relations, transitions, activity edges, mindmap links, Gantt dependencies | Frames (`alt`/`loop`/box), packages/namespaces, composite states, activity control blocks (`if`/`while`/`repeat`/`fork`), mindmap depth | Sugiyama & deterministic layout passes stop optimization early and render |
+| **`dbml`** | `Table`, `Enum`, `TableGroup`, top-level `Note`, plus undeclared stub tables | Table columns + inline `[ref: ...]` and standalone `Ref` relationships | `{ ... }` block depth (`Table`/`indexes`/`Note`) and type/setting delimiters | Sugiyama ER layout stops optimization early and renders |
+| **`c4`** | Elements + boundaries across Structurizr DSL, Mermaid C4, and PlantUML C4 | Relationships (including deployment instance lifting cap) | Boundary / Structurizr model block nesting depth | Sugiyama C4 layout stops optimization early and renders |
+| **`d2`** | Nodes + containers | Edges (expanded chains count each hop) | Combined `{ ... }` block & dotted-path (`a.b.c`) container depth | Sugiyama container layout stops optimization early and renders |
+| **`wavedrom`** | Signal lanes (also `MAX_SIGNAL_LANES = 512`), `reg` fields, and `lanes * max_eff_cycles <= max_nodes * 16` | Signal `edge` arrows | Signal group nesting depth & JSON5 container nesting | Deterministic single-pass waveform/register layout |
+| **`svgbob`** | Shapes (`boxes + polygons + markers`) and `rows * cols <= max_nodes * 40` | Non-box-border line segments + arcs | Flat grid | Constructive cell classification and geometry extraction abort with `limit_exceeded` (`limit.max_layout_work`) |
+
+## Error codes and feature tags
+
+`charts-rs` treats machine-readable error codes (`ValidationIssue::code`, `DiagramIssue::code`, `Error::code()`) and construct/limit `feature` tags (`ValidationIssue::feature`, `DiagramIssue::feature`) as a semver-governed contract for hosted APIs and MCP servers:
+
+- Adding a new code or feature tag is a **minor** change.
+- Deleting or renaming an existing code or feature tag is a **major** breaking change.
+- When an unsupported diagram construct is implemented in a later release, its tag stays in [`feature_tags()`](https://docs.rs/charts-rs) with `retired_in` set so historical telemetry and parsers never break.
+
+```rust
+use charts_rs::{error_codes, feature_tags, validate_chart_json};
+
+assert!(error_codes().iter().any(|c| c.code == "limit_exceeded"));
+assert!(feature_tags().iter().any(|t| t.tag == "mermaid.journey"));
+
+let doc = serde_json::json!({ "width": -10 });
+let issues = validate_chart_json("bar", &doc).unwrap();
+assert_eq!(issues[0].code, "out_of_range");
+```
+
+### Error codes
+
+| Code | Category | Description |
+|---|---|---|
+| `ambiguous_diagram` | diagram | WaveDrom input contains both `signal` and `reg` root keys or ambiguous mode. |
+| `c4_syntax` | validation | C4 diagram `source` failed syntax validation inside chart JSON validation. |
+| `d2_syntax` | validation | D2 diagram `source` failed syntax validation inside chart JSON validation. |
+| `dark_theme_incompatible` | core | Light and dark passes produced incompatible geometry or SVG DOM trees for `dark_theme`. |
+| `dbml_syntax` | validation | DBML diagram `source` failed syntax validation inside chart JSON validation. |
+| `dot` | diagram | Graphviz DOT parser or renderer error returned from `Error::Dot`. |
+| `dot_syntax` | validation | Graphviz DOT `source` failed syntax validation inside chart JSON validation. |
+| `duplicate_id` | diagram | Duplicate element or boundary identifier in a C4 diagram. |
+| `empty_diagram` | diagram | Diagram parsed cleanly into zero renderable elements or lanes. |
+| `empty_input` | diagram | Input string is empty or contains only whitespace/comments. |
+| `feature_disabled` | diagram | Requested diagram language or integration requires an uncompiled Cargo feature. |
+| `font_not_found` | core | Requested font family is missing from the font registry. |
+| `grid_too_large` | diagram | svgbob ASCII grid dimensions or byte size exceed bounds. |
+| `ignored_skinparam` | diagram | Non-allowlisted PlantUML `skinparam` directive was ignored with a warning. |
+| `image_encode` | raster | Raster image encoder (`png`/`jpeg`/`webp`/`avif`) failed. |
+| `image_raw` | raster | RGBA pixel buffer length does not match target image dimensions. |
+| `image_size` | raster | Raster target width or height is zero or invalid. |
+| `invalid_bitfield` | diagram | WaveDrom register `reg` field definition or bit width is invalid. |
+| `invalid_cargo_metadata` | source | `cargo metadata` JSON is missing required workspace or package fields. |
+| `invalid_character` | diagram | svgbob input contains disallowed control characters. |
+| `invalid_color` | validation | Color value is not a valid hex string, CSS `rgb()`/`rgba()`, or named color. |
+| `invalid_config` | diagram | WaveDrom `config` object contains invalid properties or values. |
+| `invalid_constraint` | diagram | D2 `sql_table` or `class` member constraint is not supported. |
+| `invalid_data` | diagram | WaveDrom `data` array or wave data mapping is malformed. |
+| `invalid_dimensions` | diagram | svgbob computed SVG canvas dimensions are zero or non-finite. |
+| `invalid_direction` | diagram | D2 `direction` value is not one of `up`, `down`, `left`, `right`. |
+| `invalid_edge` | diagram | WaveDrom `edge` specification has an invalid operator or node label. |
+| `invalid_enum` | validation | JSON string value is outside the allowed enumeration for that field. |
+| `invalid_group` | diagram | WaveDrom signal group nesting or array structure is invalid. |
+| `invalid_json` | source | JSON-based source-format input failed `serde_json` parsing. |
+| `invalid_openapi` | source | OpenAPI JSON document is missing expected version or schema objects. |
+| `invalid_option` | diagram | Diagram render option (such as `width` or `height`) is non-finite or negative. |
+| `invalid_package_lock` | source | npm `package-lock.json` is malformed or missing dependency metadata. |
+| `invalid_root` | diagram | WaveDrom root JSON5 value is not an object. |
+| `invalid_schema` | source | JSON Schema root document is not a valid schema object. |
+| `invalid_shape` | diagram | D2 `shape` property value is outside the supported shape set. |
+| `invalid_style` | diagram | D2 `style.*` property key or value is invalid or unsupported. |
+| `invalid_type` | validation | JSON or WaveDrom field has an unexpected value type. |
+| `invalid_wave_token` | diagram | WaveDrom `wave` waveform string contains an unrecognized cycle character. |
+| `io` | core | Underlying filesystem I/O error (for example reading a font file). |
+| `json` | core | Malformed JSON syntax (`serde_json::Error`). |
+| `language_mismatch` | diagram | Input syntax clearly belongs to a different `DiagramLanguage` than requested. |
+| `legacy_activity_unsupported` | diagram | PlantUML legacy `(*) -->` activity syntax is outside the supported subset. |
+| `limit_exceeded` | validation | Input, structural, layout, output, or raster pixel bound was exceeded. |
+| `mermaid` | diagram | Mermaid parser or renderer error returned from `Error::Mermaid`. |
+| `mermaid_syntax` | validation | Mermaid `source` failed syntax validation inside chart JSON validation. |
+| `missing_diagram_body` | diagram | WaveDrom root object contains neither `signal` nor `reg`. |
+| `missing_required` | validation | Required JSON field is missing or null. |
+| `nesting_limit` | diagram | Input nesting depth (such as WaveDrom JSON5 nesting) exceeded limit. |
+| `no_definitions` | source | Schema input (`graphql_sdl`/`json_schema`/`protobuf`) defines no types. |
+| `no_outline_items` | source | Markdown outline contains no headings or list items to transpile. |
+| `no_packages` | source | Dependency graph input contains no packages. |
+| `no_schemas` | source | OpenAPI document contains no `components.schemas` or `definitions`. |
+| `no_tables` | source | SQL DDL input contains no `CREATE TABLE` statements. |
+| `out_of_range` | validation | Numeric JSON field is outside its valid bounds. |
+| `params` | core | Invalid chart parameter, unknown chart type, or JSON limit error. |
+| `parse_font` | core | Font binary failed `ttf-parser` header/table parsing. |
+| `pdf_encode` | pdf | Vector PDF export (`svg_to_pdf*`) failed while parsing SVG or serializing PDF. |
+| `plantuml_syntax` | validation | PlantUML `source` failed syntax validation inside chart JSON validation. |
+| `svg_parse` | raster | SVG markup failed `usvg` parsing prior to rasterization. |
+| `svgbob_syntax` | validation | svgbob `source` failed syntax validation inside chart JSON validation. |
+| `syntax_error` | diagram | Diagram or source input failed syntactic parsing. |
+| `unbalanced_brace` | diagram | C4 Structurizr or macro input has unmatched `{` or `}` delimiters. |
+| `undefined_node` | diagram | WaveDrom `edge` references an undeclared node glyph. |
+| `unknown_edge` | diagram | D2 edge declaration references an invalid or malformed endpoint. |
+| `unknown_element` | diagram | C4 relationship or view references an undeclared element identifier. |
+| `unknown_field` | validation | JSON or WaveDrom object contains an unrecognized field key. |
+| `unknown_map` | validation | `geo_json` string names a map not registered with `register_geo_json`. |
+| `unknown_theme` | validation | `theme` names a theme not built in or registered with `add_theme`. |
+| `unrenderable_grid` | diagram | svgbob input produced no renderable geometric elements. |
+| `unsafe_import` | diagram | D2 external `@import` or `@file` directive was rejected for sandbox safety. |
+| `unsafe_include` | diagram | Local filesystem or URL `!include` / `extends` directive was rejected. |
+| `unsupported_preprocessor` | diagram | General PlantUML preprocessor directive (`!define`, `!if`, etc.) is unsupported. |
+| `unsupported_skin` | diagram | WaveDrom `config.skin` value is not in the supported skin set. |
+| `unsupported_syntax` | diagram | Valid diagram construct lies outside the declared supported subset. |
+| `wavedrom_syntax` | validation | WaveDrom `source` failed syntax validation inside chart JSON validation. |
+| `yaml_unsupported` | source | YAML OpenAPI input was rejected because `open_api` accepts JSON only. |
+
+### Feature tags
+
+| Tag | Domain | Description |
+|---|---|---|
+| `c4.unsafe_include` | c4 | External C4 `!include` or Structurizr `workspace extends` reference rejected. |
+| `c4.unsupported_syntax` | c4 | C4 Structurizr or macro directive outside the supported static subset. |
+| `c4.unsupported_view` | c4 | Structurizr view statement outside the supported view types. |
+| `chart.feature_disabled` | chart | Chart or diagram language requires an optional Cargo feature not enabled in this build. |
+| `chart.unknown_type` | chart | `MultiChart` child specifies an unrecognized chart type. |
+| `d2.layers` | d2 | D2 multi-board `layers` block rejected (outside supported subset). |
+| `d2.scenarios` | d2 | D2 multi-board `scenarios` block rejected (outside supported subset). |
+| `d2.steps` | d2 | D2 multi-board `steps` block rejected (outside supported subset). |
+| `d2.unsafe_import` | d2 | D2 `@import` or `@file` external file reference rejected. |
+| `d2.unsupported_constraint` | d2 | D2 `sql_table` or `class` constraint outside supported subset. |
+| `d2.unsupported_shape` | d2 | D2 `shape` value outside the supported shape list. |
+| `d2.unsupported_style` | d2 | D2 `style.*` property or value outside supported subset. |
+| `d2.unsupported_syntax` | d2 | D2 spread (`...`), glob selector (`*`/`&`), or other unsupported construct. |
+| `d2.vars` | d2 | D2 `vars` block or `${...}` variable substitution rejected. |
+| `dbml.records` | dbml | DBML `Records` data block rejected (schema definitions only). |
+| `dbml.table_partial` | dbml | DBML `TablePartial` or `~partial` reuse rejected. |
+| `dbml.unsupported_syntax` | dbml | Other DBML construct or setting outside the supported subset. |
+| `dot.unsupported_syntax` | dot | Graphviz DOT construct outside the supported pure-Rust subset. |
+| `graphql_sdl.unsupported_syntax` | graphql_sdl | GraphQL SDL statement outside supported schema definitions. |
+| `limit.max_canvas_side` | limit | Canvas `width` or `height` exceeds `RenderLimits::max_canvas_side`. |
+| `limit.max_data_points` | limit | Total JSON array elements exceed `RenderLimits::max_data_points`. |
+| `limit.max_edges` | limit | Diagram or chart edge/link count exceeds `RenderLimits::max_edges`. |
+| `limit.max_json_bytes` | limit | Input JSON byte length exceeds `RenderLimits::max_json_bytes`. |
+| `limit.max_layout_work` | limit | Constructive layout or density computation exceeds `RenderLimits::max_layout_work`. |
+| `limit.max_nesting_depth` | limit | Input or container nesting depth exceeds `RenderLimits::max_nesting_depth`. |
+| `limit.max_nodes` | limit | Diagram or chart node/item count exceeds `RenderLimits::max_nodes`. |
+| `limit.max_page_size` | limit | PDF page width or height exceeds `PdfOptions::max_page_size`. |
+| `limit.max_pixels` | limit | Raster pixel output exceeds `RasterOptions::max_pixels`. |
+| `limit.max_source_bytes` | limit | Diagram source byte length exceeds `RenderLimits::max_*_source`. |
+| `limit.max_svg_bytes` | limit | Rendered SVG byte size exceeds `RenderLimits::max_svg_bytes`. |
+| `mermaid.c4_disabled` | mermaid | Mermaid `C4*` header used when the `c4` feature is disabled. |
+| `mermaid.journey` | mermaid | Historical tag for Mermaid `journey` rejections; supported since v2.8.0. |
+| `mermaid.requirement_diagram` | mermaid | Historical tag for Mermaid `requirementDiagram` rejections; supported since v2.8.0. |
+| `mermaid.unsupported_syntax` | mermaid | Other Mermaid diagram type or syntax outside the supported subset. |
+| `mermaid.zenuml` | mermaid | Mermaid `zenuml` diagram type rejected (non-goal). |
+| `open_api.yaml_input` | open_api | YAML OpenAPI specification rejected (`open_api` requires JSON). |
+| `plantuml.archimate` | plantuml | PlantUML `archimate` or `@startarchimate` diagram rejected. |
+| `plantuml.ditaa_dot` | plantuml | PlantUML `ditaa` or `@startditaa` diagram rejected (use `svgbob`). |
+| `plantuml.ebnf_regex` | plantuml | PlantUML `regex`/`ebnf` or `@startregex`/`@startebnf` diagram rejected. |
+| `plantuml.ignored_skinparam` | plantuml | Non-allowlisted PlantUML `skinparam` key ignored with warning. |
+| `plantuml.json_yaml` | plantuml | PlantUML `@startjson` or `@startyaml` diagram rejected (use `sources`). |
+| `plantuml.legacy_activity` | plantuml | Legacy PlantUML `(*) -->` activity diagram syntax rejected. |
+| `plantuml.nwdiag` | plantuml | PlantUML `nwdiag` or `@startnwdiag` diagram rejected. |
+| `plantuml.preprocessor_define` | plantuml | PlantUML `!define`, `!procedure`, `!if`, or `!theme` preprocessor rejected. |
+| `plantuml.salt` | plantuml | PlantUML `salt` or `@startsalt` UI wireframe rejected. |
+| `plantuml.timing` | plantuml | PlantUML timing keywords (`robust`/`concise`/`clock`/`binary`/`analog`) rejected. |
+| `plantuml.unsafe_include` | plantuml | PlantUML local file or URL `!include` directive rejected. |
+| `plantuml.unsupported_syntax` | plantuml | Other PlantUML block header, `<style>`, or statement outside subset. |
+| `protobuf.unsupported_syntax` | protobuf | Protobuf `.proto` construct outside supported subset. |
+| `sql_ddl.unsupported_syntax` | sql_ddl | Non-DDL or unsupported SQL statement rejected by `sql_ddl` transpiler. |
+| `svgbob.grid_too_large` | svgbob | svgbob ASCII art grid rows, columns, cells, or bytes exceeded bounds. |
+| `wavedrom.assign` | wavedrom | WaveDrom `assign` combinational schematic rejected. |
+| `wavedrom.unsupported_skin` | wavedrom | WaveDrom `config.skin` value outside supported skin names. |
+| `wavedrom.unsupported_syntax` | wavedrom | WaveDrom JsonML array markup or unsupported syntax rejected. |
+
+## Deterministic input repair
+
+Default render and validation entrypoints never mutate inputs silently. Callers
+and hosted MCP servers can opt in explicitly via [`repair_chart_json`](https://docs.rs/charts-rs)
+(`repair_chart_json_with_limits`, `repair_chart_json_with_options`) and
+[`repair_diagram`](https://docs.rs/charts-rs) (`repair_diagram_with_limits`):
+
+- **JSON repairs**: unique typo rename (`edit_distance <= 2`, skipping ties and
+  collisions), strict string-to-number conversion (rejecting commas, `"NaN"`,
+  `"inf"`, table string cells, and date strings), `"true"`/`"false"` to
+  boolean, case-insensitive enum/theme normalization, `#` prepended onto bare
+  3/4/6/8-digit hex colors, recursive `multi` / inline `theme` / tree child
+  repair, and optional diagram `"source"` normalization (`AppliedFix` codes:
+  `rename_field`, `number_from_string`, `bool_from_string`,
+  `normalize_enum_case`, `prepend_color_hash`).
+- **Diagram source repairs**: leading UTF-8 BOM removal (`strip_bom`),
+  CRLF/CR normalization to LF (`normalize_crlf`), and safe stripping of a single
+  enclosing matching Markdown fence (`strip_markdown_fence`).
+
+```rust
+use charts_rs::{
+    DiagramLanguage, RenderLimits, render_chart_from_value_with_limits,
+    render_diagram_with_limits, repair_chart_json_with_limits,
+    repair_diagram_with_limits,
+};
+
+let limits = RenderLimits::default();
+let broken_json = serde_json::json!({
+    "theme": "Dark",
+    "widht": "480",
+    "background_color": "0f172a",
+    "title_align": "Left",
+    "x_axis_data": ["A", "B"],
+    "series_list": [{"name": "S", "lable_show": "true", "data": ["10", "20"]}]
+});
+let json_outcome = repair_chart_json_with_limits("bar", &broken_json, &limits).unwrap();
+assert!(json_outcome.remaining.is_empty());
+assert!(!json_outcome.applied_fixes.is_empty());
+let svg = render_chart_from_value_with_limits("bar", &json_outcome.value, &limits).unwrap();
+assert!(svg.starts_with("<svg"));
+
+let fenced = "\u{feff}```mermaid\r\nflowchart LR\r\n  A --> B\r\n```";
+let diag_outcome = repair_diagram_with_limits(DiagramLanguage::Mermaid, fenced, &limits);
+if cfg!(feature = "mermaid") {
+    assert!(diag_outcome.remaining.is_empty());
+    let d_svg = render_diagram_with_limits(
+        DiagramLanguage::Mermaid,
+        &diag_outcome.source,
+        &Default::default(),
+        &limits,
+    )
+    .unwrap();
+    assert!(d_svg.starts_with("<svg"));
+}
+```
 
 ## Development
 

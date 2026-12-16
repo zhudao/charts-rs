@@ -255,8 +255,22 @@ impl BulletChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -383,6 +397,8 @@ impl BulletChart {
             }
             let count = ends.len();
             let mut from = scale.min;
+            let fade_class = self.animation.as_ref().map(|_| "bullet-fade".to_string());
+            let fade_style = self.animation.as_ref().map(|a| a.delay_style(index));
             for (k, end) in ends.into_iter().enumerate() {
                 let fill = if self.range_colors.is_empty() {
                     // From a third of the text color for the first band down
@@ -404,6 +420,8 @@ impl BulletChart {
                         top: band_top,
                         width: right - left,
                         height: band,
+                        class: fade_class.clone(),
+                        style: fade_style.clone(),
                         ..Default::default()
                     });
                 }
@@ -427,6 +445,16 @@ impl BulletChart {
                 if let Some(target) = bullet.target.filter(|t| t.is_finite()) {
                     dataset.push(("target".to_string(), format_float(target)));
                 }
+                let bar_class = match (self.animation.is_some(), title.is_some()) {
+                    (true, true) => Some("bullet-anim ct-trigger".to_string()),
+                    (true, false) => Some("bullet-anim".to_string()),
+                    (false, true) => Some("ct-trigger".to_string()),
+                    (false, false) => None,
+                };
+                let bar_style = self.animation.as_ref().map(|a| {
+                    let origin = if end < start { "right" } else { "left" };
+                    format!("transform-origin:{origin} center;{}", a.delay_style(index))
+                });
                 content.rect(Rect {
                     fill: Some(bullet.color.unwrap_or(bar_color).into()),
                     left: start.min(end),
@@ -434,7 +462,8 @@ impl BulletChart {
                     width: (end - start).abs(),
                     height: thickness,
                     title: title.clone(),
-                    class: title.as_ref().map(|_| "ct-trigger".to_string()),
+                    class: bar_class,
+                    style: bar_style,
                     dataset,
                     ..Default::default()
                 });
@@ -465,6 +494,8 @@ impl BulletChart {
                     top: band_top + band * 0.15,
                     right: x,
                     bottom: band_top + band * 0.85,
+                    class: fade_class.clone(),
+                    style: fade_style.clone(),
                     ..Default::default()
                 });
             }
@@ -499,6 +530,8 @@ impl BulletChart {
                     x: Some(plot_left + plot_width + LABEL_GAP),
                     y: Some(middle),
                     dominant_baseline: Some("central".to_string()),
+                    class: fade_class,
+                    style: fade_style,
                     ..Default::default()
                 });
             }
@@ -531,10 +564,27 @@ impl BulletChart {
             }
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            let easing = anim.safe_easing();
+            css.push_str(&format!(
+                "@keyframes bullet-grow{{from{{transform:scaleX(0)}}to{{transform:scaleX(1)}}}} \
+                 @keyframes bullet-fade{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .bullet-anim{{transform-box:fill-box;animation:bullet-grow {}ms {} both}} \
+                 .bullet-fade{{animation:bullet-fade {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration, easing, anim.duration, easing,
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

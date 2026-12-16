@@ -16,6 +16,7 @@ use super::super::super::color::{Color, get_color};
 use super::super::super::component::LegendCategory;
 use super::super::super::error::{Error, Result};
 use super::super::super::gantt_chart::{GanttChart, GanttMarker, GanttTask};
+use super::super::super::limits::{charge_edges_diagram, charge_nodes_diagram};
 use super::super::super::x_axis::{days_from_civil, parse_time};
 use super::super::MermaidChart;
 use super::super::preprocess::SourceLine;
@@ -684,12 +685,14 @@ pub(crate) fn render(
             continue;
         }
 
-        parsed_tasks.push(parse_task_line(
-            text,
-            sl.line_no,
-            &date_format,
-            current_section.clone(),
-        )?);
+        let task = parse_task_line(text, sl.line_no, &date_format, current_section.clone())?;
+        charge_nodes_diagram("mermaid", Some(sl.line_no), 1, "Mermaid gantt task")?;
+        if let StartSpec::After(ref deps) = task.start {
+            for _dep in deps {
+                charge_edges_diagram("mermaid", Some(sl.line_no), 1, "Mermaid gantt dependency")?;
+            }
+        }
+        parsed_tasks.push(task);
     }
 
     if parsed_tasks.is_empty() {
@@ -794,7 +797,7 @@ pub(crate) fn render(
     }
 
     let default_height = (tasks.len().max(1) as f32 * 36.0 + 130.0).clamp(240.0, 1200.0);
-    let mut gantt = GanttChart::new_with_theme(tasks, theme_name);
+    let mut gantt = GanttChart::new_with_resolved_theme(tasks, chart.base_theme(theme_name));
     gantt.vertical_markers = vertical_markers;
     if let Some(fmt) = axis_format {
         gantt.x_axis.formatter = Some(fmt);

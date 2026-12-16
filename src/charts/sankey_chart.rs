@@ -165,13 +165,13 @@ const LINK_SEGMENTS: usize = 24;
 
 impl SankeyChart {
     fn fill_default(&mut self) {
-        if self.node_width <= 0.0 {
+        if !self.node_width.is_finite() || self.node_width <= 0.0 {
             self.node_width = 16.0;
         }
-        if self.node_gap <= 0.0 {
+        if !self.node_gap.is_finite() || self.node_gap <= 0.0 {
             self.node_gap = 8.0;
         }
-        if self.link_opacity <= 0.0 {
+        if !self.link_opacity.is_finite() || self.link_opacity <= 0.0 {
             self.link_opacity = 0.45;
         }
         self.link_opacity = self.link_opacity.min(1.0);
@@ -182,20 +182,29 @@ impl SankeyChart {
         SankeyChart::new_with_theme(nodes, links, &get_default_theme_name())
     }
 
-    /// Creates a sankey chart with a custom theme.
-    pub fn new_with_theme(
+    #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
         nodes: Vec<SankeyNode>,
         links: Vec<SankeyLink>,
-        theme: &str,
+        theme: std::sync::Arc<super::theme::Theme>,
     ) -> SankeyChart {
         let mut c = SankeyChart {
             nodes,
             links,
             ..Default::default()
         };
-        c.base.fill_theme(get_theme(theme), &mut c.y_axis_configs);
+        c.base.fill_theme(theme, &mut c.y_axis_configs);
         c.fill_default();
         c
+    }
+
+    /// Creates a sankey chart with a custom theme.
+    pub fn new_with_theme(
+        nodes: Vec<SankeyNode>,
+        links: Vec<SankeyLink>,
+        theme: &str,
+    ) -> SankeyChart {
+        Self::new_with_resolved_theme(nodes, links, get_theme(theme))
     }
 
     /// Creates a sankey chart from a JSON string.
@@ -262,7 +271,11 @@ impl SankeyChart {
 
     /// Builds the laid-out nodes and links, or `None` when there is nothing to
     /// draw. `cw`/`ch` are the plotting area dimensions.
-    fn layout(&self, cw: f32, ch: f32) -> Option<(Vec<LayoutNode>, Vec<LayoutLink>)> {
+    fn layout(
+        &self,
+        cw: f32,
+        ch: f32,
+    ) -> canvas::Result<Option<(Vec<LayoutNode>, Vec<LayoutLink>)>> {
         // Collect node names, preserving explicit order then link order.
         let mut names: Vec<String> = vec![];
         let mut explicit_color: Vec<Option<Color>> = vec![];
@@ -276,7 +289,7 @@ impl SankeyChart {
 
         let mut links: Vec<LayoutLink> = vec![];
         for link in &self.links {
-            if link.value <= 0.0 {
+            if !link.value.is_finite() || link.value <= 0.0 {
                 continue;
             }
             for name in [&link.source, &link.target] {
@@ -285,8 +298,12 @@ impl SankeyChart {
                     explicit_color.push(None);
                 }
             }
-            let source = index_of(&names, &link.source)?;
-            let target = index_of(&names, &link.target)?;
+            let Some(source) = index_of(&names, &link.source) else {
+                return Ok(None);
+            };
+            let Some(target) = index_of(&names, &link.target) else {
+                return Ok(None);
+            };
             if source == target {
                 continue;
             }
@@ -300,8 +317,11 @@ impl SankeyChart {
             });
         }
         if links.is_empty() || names.is_empty() {
-            return None;
+            return Ok(None);
         }
+
+        super::limits::charge_nodes(names.len())?;
+        super::limits::charge_edges(links.len())?;
 
         let node_count = names.len();
         let mut nodes: Vec<LayoutNode> = names
@@ -342,12 +362,15 @@ impl SankeyChart {
         // relaxation still makes progress on the `node_count`-th pass, the
         // graph contains a cycle and cannot be laid out as a Sankey DAG.
         for pass in 0..node_count {
+            if pass > 0 && !super::limits::charge_work(links.len().max(1) as u64) {
+                break;
+            }
             let mut changed = false;
             for link in &links {
                 let want = nodes[link.source].layer + 1;
                 if nodes[link.target].layer < want {
                     if pass + 1 == node_count {
-                        return None;
+                        return Ok(None);
                     }
                     nodes[link.target].layer = want;
                     changed = true;
@@ -373,6 +396,9 @@ impl SankeyChart {
             Some("right") => {
                 let mut backward = vec![0usize; node_count];
                 for _ in 0..node_count {
+                    if !super::limits::charge_work(links.len().max(1) as u64) {
+                        break;
+                    }
                     let mut changed = false;
                     for link in &links {
                         let want = backward[link.target] + 1;
@@ -386,18 +412,19 @@ impl SankeyChart {
                     }
                 }
                 for (i, node) in nodes.iter_mut().enumerate() {
-                    node.layer = (layer_count - 1) - backward[i];
+                    node.layer = (layer_count - 1).saturating_sub(backward[i]);
                 }
             }
             _ => {}
         }
 
         // Column x positions.
+        let horiz_span = (cw - self.node_width).max(0.0);
         for node in nodes.iter_mut() {
             node.x = if layer_count <= 1 {
                 0.0
             } else {
-                node.layer as f32 / (layer_count - 1) as f32 * (cw - self.node_width)
+                node.layer as f32 / (layer_count - 1) as f32 * horiz_span
             };
         }
 
@@ -416,12 +443,12 @@ impl SankeyChart {
             }
             let avail = ch - (layer.len() as f32 - 1.0) * self.node_gap;
             if avail <= 0.0 {
-                return None;
+                return Ok(None);
             }
             ky = ky.min(avail / sum);
         }
         if !ky.is_finite() || ky <= 0.0 {
-            return None;
+            return Ok(None);
         }
 
         for node in nodes.iter_mut() {
@@ -448,6 +475,9 @@ impl SankeyChart {
         // Relaxation to reduce crossings (deterministic, fixed iterations).
         let mut alpha = 1.0_f32;
         for _ in 0..RELAX_ITERATIONS {
+            if !super::limits::charge_work(((nodes.len() + links.len()) * 2).max(1) as u64) {
+                break;
+            }
             alpha *= 0.99;
             relax(&mut nodes, &links, &layers_nodes, alpha, true);
             resolve_collisions(
@@ -495,12 +525,26 @@ impl SankeyChart {
             }
         }
 
-        Some((nodes, links))
+        Ok(Some((nodes, links)))
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -527,9 +571,9 @@ impl SankeyChart {
             .as_deref()
             .is_some_and(|orient| orient.eq_ignore_ascii_case("vertical"));
         let layout = if vertical {
-            self.layout(ch, cw)
+            self.layout(ch, cw)?
         } else {
-            self.layout(cw, ch)
+            self.layout(cw, ch)?
         };
         let Some((nodes, links)) = layout else {
             return Ok(c);
@@ -545,6 +589,7 @@ impl SankeyChart {
         };
 
         // ── Links (drawn first so node rectangles sit on top) ─────────────────
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
         let alpha = (self.link_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         for link in &links {
             let source = &nodes[link.source];
@@ -596,7 +641,7 @@ impl SankeyChart {
                 )
             });
             let mut class = self.animation.as_ref().map(|_| "sankey-anim".to_string());
-            if tooltip_text.is_some() {
+            if show_css_tip && tooltip_text.is_some() {
                 class = Some(match class {
                     Some(c) => format!("{c} ct-trigger"),
                     None => "ct-trigger".to_string(),
@@ -608,10 +653,7 @@ impl SankeyChart {
                 gradient,
                 points,
                 class,
-                style: self
-                    .animation
-                    .as_ref()
-                    .map(|a| format!("animation-delay:{}ms", source.layer as u32 * a.delay)),
+                style: self.animation.as_ref().map(|a| a.delay_style(source.layer)),
                 title: tooltip_text.clone(),
                 dataset: vec![
                     ("source".to_string(), source.name.clone()),
@@ -619,7 +661,7 @@ impl SankeyChart {
                     ("value".to_string(), format_float(link.value)),
                 ],
             });
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 let (mut tip_x, mut tip_y) = ((x0 + x1) / 2.0, (top_s + top_t + link.width) / 2.0);
                 if vertical {
                     std::mem::swap(&mut tip_x, &mut tip_y);
@@ -650,7 +692,7 @@ impl SankeyChart {
                 .show
                 .then(|| format!("{}: {}", node.name, format_float(node.value)));
             let mut class = self.animation.as_ref().map(|_| "sankey-anim".to_string());
-            if tooltip_text.is_some() {
+            if show_css_tip && tooltip_text.is_some() {
                 class = Some(match class {
                     Some(c) => format!("{c} ct-trigger"),
                     None => "ct-trigger".to_string(),
@@ -669,10 +711,7 @@ impl SankeyChart {
                 width,
                 height,
                 class,
-                style: self
-                    .animation
-                    .as_ref()
-                    .map(|a| format!("animation-delay:{}ms", node.layer as u32 * a.delay)),
+                style: self.animation.as_ref().map(|a| a.delay_style(node.layer)),
                 title: tooltip_text.clone(),
                 dataset: vec![
                     ("name".to_string(), node.name.clone()),
@@ -681,7 +720,7 @@ impl SankeyChart {
                 ],
                 ..Default::default()
             });
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 content.text(Text {
                     text,
                     class: Some("ct-tip".to_string()),
@@ -759,6 +798,7 @@ impl SankeyChart {
                 text_anchor: Some(anchor.to_string()),
                 dominant_baseline: Some("central".to_string()),
                 class: self.animation.as_ref().map(|_| "sankey-fade".to_string()),
+                style: self.animation.as_ref().map(|a| a.delay_style(node.layer)),
                 ..Default::default()
             });
         }
@@ -776,14 +816,18 @@ impl SankeyChart {
                  @keyframes sankey-fade{{from{{opacity:0}}to{{opacity:1}}}} \
                  .sankey-anim{{transform-box:fill-box;transform-origin:{origin};\
                  animation:sankey-grow {}ms {} both}} \
-                 .sankey-fade{{animation:sankey-fade {}ms {} both}} ",
+                 .sankey-fade{{animation:sankey-fade {}ms {} both}} {}",
                 anim.duration,
                 anim.safe_easing(),
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {
@@ -813,6 +857,9 @@ fn order_layers_by_barycenter(
     update_pos(layers_nodes, &mut pos);
 
     for sweep in 0..4 {
+        if !super::limits::charge_work((nodes.len() + links.len()).max(1) as u64) {
+            break;
+        }
         let forward = sweep % 2 == 0;
         let indices: Vec<usize> = if forward {
             (1..layers_nodes.len()).collect()

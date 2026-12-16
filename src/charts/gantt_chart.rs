@@ -183,15 +183,23 @@ impl GanttChart {
         GanttChart::new_with_theme(tasks, &get_default_theme_name())
     }
 
-    /// Creates a gantt chart with a custom theme.
-    pub fn new_with_theme(tasks: Vec<GanttTask>, theme: &str) -> GanttChart {
+    #[cfg_attr(not(any(feature = "mermaid", feature = "plantuml")), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
+        tasks: Vec<GanttTask>,
+        theme: std::sync::Arc<super::theme::Theme>,
+    ) -> GanttChart {
         let mut c = GanttChart {
             tasks,
             ..Default::default()
         };
         c.fill_default();
-        c.base.fill_theme(get_theme(theme), &mut c.y_axis_configs);
+        c.base.fill_theme(theme, &mut c.y_axis_configs);
         c
+    }
+
+    /// Creates a gantt chart with a custom theme.
+    pub fn new_with_theme(tasks: Vec<GanttTask>, theme: &str) -> GanttChart {
+        Self::new_with_resolved_theme(tasks, get_theme(theme))
     }
 
     /// Creates a gantt chart from a JSON string.
@@ -254,8 +262,22 @@ impl GanttChart {
     }
 
     /// Renders the chart to an SVG string.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -435,6 +457,7 @@ impl GanttChart {
                 top: from.1,
                 right: to.0,
                 bottom: to.1,
+                ..Default::default()
             });
         };
         let (ticks, _) = self.x_ticks(&scale);
@@ -521,6 +544,7 @@ impl GanttChart {
             }
         };
         let font_size = self.series.label.font.size;
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
         for item in placed.iter() {
             let task = item.task;
             let top = row_height * item.row as f32 + (row_height - bar_height) / 2.0;
@@ -552,14 +576,11 @@ impl GanttChart {
             if self.animation.is_some() {
                 classes.push("gantt-anim");
             }
-            if tooltip_text.is_some() {
+            if show_css_tip && tooltip_text.is_some() {
                 classes.push("ct-trigger");
             }
             let class = (!classes.is_empty()).then(|| classes.join(" "));
-            let style = self
-                .animation
-                .as_ref()
-                .map(|a| format!("animation-delay:{}ms", item.row as u32 * a.delay));
+            let style = self.animation.as_ref().map(|a| a.delay_style(item.row));
             let mut dataset = vec![
                 ("name".to_string(), task.name.clone()),
                 ("row".to_string(), task.row_name().to_string()),
@@ -588,7 +609,7 @@ impl GanttChart {
                         (item.left - half, middle).into(),
                     ],
                     class,
-                    style,
+                    style: style.clone(),
                     title: tooltip_text.clone(),
                     dataset,
                     ..Default::default()
@@ -626,13 +647,13 @@ impl GanttChart {
                     rx: corner,
                     ry: corner,
                     class,
-                    style,
+                    style: style.clone(),
                     title: tooltip_text.clone(),
                     dataset,
                     ..Default::default()
                 });
             }
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 plot.text_unmeasured(Text {
                     text,
                     class: Some("ct-tip".to_string()),
@@ -692,6 +713,7 @@ impl GanttChart {
                 text_anchor: Some(anchor.to_string()),
                 dominant_baseline: Some("central".to_string()),
                 class: self.animation.as_ref().map(|_| "gantt-fade".to_string()),
+                style,
                 ..Default::default()
             });
         }
@@ -707,6 +729,7 @@ impl GanttChart {
                 right: x,
                 bottom: plot_height,
                 stroke_dash_array: Some("4 3".to_string()),
+                ..Default::default()
             });
         }
 
@@ -726,6 +749,7 @@ impl GanttChart {
                 right: x,
                 bottom: plot_height,
                 stroke_dash_array: Some("4 3".to_string()),
+                ..Default::default()
             });
             if !m.label.is_empty() {
                 let marker_font = (font_size - 1.5).max(10.0);
@@ -769,14 +793,18 @@ impl GanttChart {
                  @keyframes gantt-fade{{from{{opacity:0}}to{{opacity:1}}}} \
                  .gantt-anim{{transform-box:fill-box;transform-origin:left center;\
                  animation:gantt-grow {}ms {} both}} \
-                 .gantt-fade{{animation:gantt-fade {}ms {} both}} ",
+                 .gantt-fade{{animation:gantt-fade {}ms {} both}} {}",
                 anim.duration,
                 anim.safe_easing(),
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
             css.push_str(TOOLTIP_STYLE);
         }
         if css.is_empty() {

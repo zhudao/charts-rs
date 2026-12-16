@@ -98,6 +98,9 @@ impl HeatmapSeries {
         }
     }
     fn get_color(&self, value: f32) -> Color {
+        if !value.is_finite() || value == NIL_VALUE {
+            return self.min_color;
+        }
         if self.is_custom_scale() {
             return self.scale_color(value);
         }
@@ -107,7 +110,11 @@ impl HeatmapSeries {
         if value > self.max {
             return self.max_color;
         }
-        let percent = (value - self.min) / (self.max - self.min);
+        let span = f64::from(self.max) - f64::from(self.min);
+        if !span.is_finite() || span <= 0.0 {
+            return self.max_color;
+        }
+        let percent = ((f64::from(value) - f64::from(self.min)) / span).clamp(0.0, 1.0) as f32;
         let get_value = |max: u8, min: u8| {
             let offset = max.abs_diff(min);
             let offset = (offset as f32 * percent) as u8;
@@ -184,10 +191,16 @@ impl HeatmapChart {
         if self.heatmap_series.max_font_color.is_zero() {
             self.heatmap_series.max_font_color = (238, 238, 238).into();
         }
+        if !self.heatmap_series.min.is_finite() {
+            self.heatmap_series.min = 0.0;
+        }
+        if !self.heatmap_series.max.is_finite() {
+            self.heatmap_series.max = 0.0;
+        }
         if self.heatmap_series.max == 0.0 {
             let mut max = 0.0;
             for item in self.heatmap_series.data.iter() {
-                if item.value > max {
+                if item.value.is_finite() && item.value != NIL_VALUE && item.value > max {
                     max = item.value
                 }
             }
@@ -301,8 +314,32 @@ impl HeatmapChart {
         h
     }
     /// Converts heatmap chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        if light.y_axis.stroke_color.is_zero()
+            && let Some(y0) = dc.y_axis_configs.first_mut()
+            && y0.stroke_color == light.x_axis.stroke_color
+        {
+            y0.stroke_color = if dark.y_axis.stroke_color.is_zero() {
+                dark.x_axis.stroke_color
+            } else {
+                dark.y_axis.stroke_color
+            };
+        }
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -375,9 +412,16 @@ impl HeatmapChart {
         }
         let mut data = vec![None; self.x_axis.data.len() * self.y_axis_data.len()];
         for item in self.heatmap_series.data.iter() {
-            if item.index < data.len() {
+            if item.index < data.len() && item.value.is_finite() && item.value != NIL_VALUE {
                 data[item.index] = Some(item.value);
             }
+        }
+        if self.x_axis.data.is_empty()
+            || self.y_axis_data.is_empty()
+            || axis_width <= 1.0
+            || axis_height <= 1.0
+        {
+            return Ok(c);
         }
 
         let x_unit = (axis_width - 1.0) / self.x_axis.data.len() as f32;
@@ -400,6 +444,7 @@ impl HeatmapChart {
                     top: y,
                     right: x_unit * self.x_axis.data.len() as f32,
                     bottom: y,
+                    ..Default::default()
                 });
             }
             for j in 0..self.x_axis.data.len() {
@@ -410,8 +455,13 @@ impl HeatmapChart {
                 let mut text = "".to_string();
                 let mut font_color = self.heatmap_series.min_font_color;
                 let color = if let Some(value) = data[index] {
-                    let percent = (value - self.heatmap_series.min)
-                        / (self.heatmap_series.max - self.heatmap_series.min);
+                    let span =
+                        f64::from(self.heatmap_series.max) - f64::from(self.heatmap_series.min);
+                    let percent = if span.is_finite() && span > 0.0 {
+                        ((f64::from(value) - f64::from(self.heatmap_series.min)) / span) as f32
+                    } else {
+                        1.0
+                    };
                     // The light font on the high values of a plain scale; on
                     // a scale of one's own, wherever the cell is dark.
                     let dark_cell = if self.heatmap_series.is_custom_scale() {
@@ -438,13 +488,13 @@ impl HeatmapChart {
                     let mut color = self.background_color;
                     let offset = 20;
                     if color.is_light() {
-                        color.r -= offset;
-                        color.g -= offset;
-                        color.b -= offset;
+                        color.r = color.r.saturating_sub(offset);
+                        color.g = color.g.saturating_sub(offset);
+                        color.b = color.b.saturating_sub(offset);
                     } else {
-                        color.r += offset;
-                        color.g += offset;
-                        color.b += offset;
+                        color.r = color.r.saturating_add(offset);
+                        color.g = color.g.saturating_add(offset);
+                        color.b = color.b.saturating_add(offset);
                     }
                     if color_index % 2 != 0 {
                         color = color.with_alpha(100);
@@ -471,15 +521,25 @@ impl HeatmapChart {
                     )),
                     _ => None,
                 };
+                let anim_class = self.animation.as_ref().map(|_| "heatmap-anim".to_string());
+                let anim_style = self.animation.as_ref().map(|a| a.delay_style(i + j));
+                let cell_class = match (self.animation.is_some(), tooltip_text.is_some()) {
+                    (true, true) => Some("heatmap-anim ct-trigger".to_string()),
+                    (true, false) => Some("heatmap-anim".to_string()),
+                    (false, true) => Some("ct-trigger".to_string()),
+                    (false, false) => None,
+                };
                 if circles {
                     // The area of the circle tells the value; a cell
                     // without one stays empty.
                     let Some(value) = data[index] else {
                         continue;
                     };
-                    let range = self.heatmap_series.max - self.heatmap_series.min;
-                    let share = if range > 0.0 {
-                        ((value - self.heatmap_series.min) / range).clamp(0.0, 1.0)
+                    let span =
+                        f64::from(self.heatmap_series.max) - f64::from(self.heatmap_series.min);
+                    let share = if span.is_finite() && span > 0.0 {
+                        ((f64::from(value) - f64::from(self.heatmap_series.min)) / span)
+                            .clamp(0.0, 1.0) as f32
                     } else {
                         1.0
                     };
@@ -494,7 +554,8 @@ impl HeatmapChart {
                         cy,
                         r: radius,
                         title: tooltip_text.clone(),
-                        class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                        class: cell_class,
+                        style: anim_style,
                         dataset,
                     });
                     if let Some(tip) = tooltip_text {
@@ -522,7 +583,8 @@ impl HeatmapChart {
                     width: x_unit,
                     height: y_unit,
                     title: tooltip_text.clone(),
-                    class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                    class: cell_class,
+                    style: anim_style.clone(),
                     dataset,
                     ..Default::default()
                 });
@@ -560,16 +622,33 @@ impl HeatmapChart {
                         dominant_baseline: Some("central".to_string()),
                         x: Some(x1),
                         y: Some(y1),
+                        class: anim_class,
+                        style: anim_style,
                         ..Default::default()
                     });
                 }
             }
         }
 
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            css.push_str(&format!(
+                "@keyframes heatmap-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                 .heatmap-anim{{animation:heatmap-in {}ms {} both}} {REDUCED_MOTION_STYLE}",
+                anim.duration,
+                anim.safe_easing(),
+            ));
+        }
         if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

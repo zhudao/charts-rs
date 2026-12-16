@@ -154,8 +154,22 @@ impl CandlestickChart {
         CandlestickChart::new_with_theme(series_list, x_axis_data, &get_default_theme_name())
     }
     /// Converts candlestick chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -175,6 +189,9 @@ impl CandlestickChart {
         let left_y_axis_values = &layout.left;
         let axis_width = layout.axis_width;
         let axis_height = layout.axis_height;
+        if axis_width <= 0.0 || axis_height <= 0.0 {
+            return Ok(c);
+        }
         let x_axis_height = if self.x_axis.hidden {
             0.0
         } else {
@@ -183,6 +200,8 @@ impl CandlestickChart {
         // `.max(1)` guards against an empty `x_axis.data` producing `inf`/`NaN`
         // coordinates (division by zero).
         let chunk_width = axis_width / self.x_axis.data.len().max(1) as f32;
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
+        let mut has_candle_anim = false;
         let half_chunk_width = chunk_width / 2.0;
         for series in self.series_list.iter() {
             if series.category.is_some() {
@@ -214,6 +233,12 @@ impl CandlestickChart {
                     border_color = Color::transparent();
                 }
 
+                let anim_class = self.animation.as_ref().map(|_| {
+                    has_candle_anim = true;
+                    "candle-anim".to_string()
+                });
+                let anim_style = self.animation.as_ref().map(|a| a.delay_style(index));
+
                 let line_left = half_chunk_width + chunk_width * index as f32 - 1.0;
                 let is_ohlc = self.candlestick_style == CandlestickStyle::Ohlc;
                 // The lines of an OHLC bar carry it alone: a little stronger.
@@ -229,6 +254,8 @@ impl CandlestickChart {
                     top: lowest.min(highest),
                     right: line_left,
                     bottom: lowest.max(highest),
+                    class: anim_class.clone(),
+                    style: anim_style.clone(),
                     ..Default::default()
                 });
 
@@ -262,29 +289,41 @@ impl CandlestickChart {
                             top: price,
                             right: to,
                             bottom: price,
+                            class: anim_class.clone(),
+                            style: anim_style.clone(),
                             ..Default::default()
                         });
                     }
                 }
                 // An OHLC bar has no body: an unpainted box around it takes
                 // the hover and tells its prices.
-                let (body_fill, body_border, body_top, body_height, body_style) = if is_ohlc {
-                    (
-                        Color::transparent(),
-                        Color::transparent(),
-                        highest.min(lowest),
-                        (highest - lowest).abs().max(1.0),
-                        Some("pointer-events:all".to_string()),
-                    )
-                } else {
-                    (
-                        fill,
-                        border_color,
-                        rect_top,
-                        (open.max(close) - open.min(close)).max(1.0),
-                        None,
-                    )
-                };
+                let (body_fill, body_border, body_top, body_height, body_style, body_class) =
+                    if is_ohlc {
+                        (
+                            Color::transparent(),
+                            Color::transparent(),
+                            highest.min(lowest),
+                            (highest - lowest).abs().max(1.0),
+                            Some("pointer-events:all".to_string()),
+                            show_css_tip.then(|| "ct-trigger".to_string()),
+                        )
+                    } else {
+                        let mut classes: Vec<&str> = vec![];
+                        if self.animation.is_some() {
+                            classes.push("candle-anim");
+                        }
+                        if show_css_tip {
+                            classes.push("ct-trigger");
+                        }
+                        (
+                            fill,
+                            border_color,
+                            rect_top,
+                            (open.max(close) - open.min(close)).max(1.0),
+                            anim_style,
+                            (!classes.is_empty()).then(|| classes.join(" ")),
+                        )
+                    };
                 candle_c.rect(Rect {
                     color: Some(body_border),
                     fill: Some(body_fill.into()),
@@ -294,7 +333,7 @@ impl CandlestickChart {
                     height: body_height,
                     style: body_style,
                     title: tooltip_text.clone(),
-                    class: tooltip_text.as_ref().map(|_| "ct-trigger".to_string()),
+                    class: body_class,
                     dataset: vec![
                         ("series".to_string(), series.name.clone()),
                         ("category".to_string(), category),
@@ -305,7 +344,7 @@ impl CandlestickChart {
                     ],
                     ..Default::default()
                 });
-                if let Some(text) = tooltip_text {
+                if show_css_tip && let Some(text) = tooltip_text {
                     candle_c.text(Text {
                         text,
                         class: Some("ct-tip".to_string()),
@@ -333,7 +372,7 @@ impl CandlestickChart {
 
         let y_axis_values_list = vec![left_y_axis_values];
         let max_height = c.height() - x_axis_height;
-        let line_series_labels_list = self.render_line(
+        let (line_series_labels_list, line_anim_css) = self.render_line(
             c.child(Box {
                 left: left_y_axis_width,
                 ..Default::default()
@@ -344,7 +383,7 @@ impl CandlestickChart {
             axis_height,
             self.x_axis.data.len(),
             None,
-            None,
+            self.animation.as_ref(),
             false,
         );
 
@@ -367,10 +406,37 @@ impl CandlestickChart {
             max_height,
         );
 
-        if self.tooltip.show {
-            Ok(c.with_style(TOOLTIP_STYLE))
-        } else {
+        let mut css = String::new();
+        if let Some(ref anim) = self.animation {
+            if has_candle_anim {
+                css.push_str(&format!(
+                    "@keyframes candle-in{{from{{opacity:0}}to{{opacity:1}}}} \
+                     .candle-anim{{animation:candle-in {}ms {} both}}",
+                    anim.duration,
+                    anim.safe_easing()
+                ));
+            }
+            if !line_anim_css.is_empty() {
+                if !css.is_empty() {
+                    css.push(' ');
+                }
+                css.push_str(&line_anim_css);
+            }
+            if !css.is_empty() {
+                css.push(' ');
+                css.push_str(REDUCED_MOTION_STYLE);
+            }
+        }
+        if show_css_tip {
+            if !css.is_empty() {
+                css.push(' ');
+            }
+            css.push_str(TOOLTIP_STYLE);
+        }
+        if css.is_empty() {
             Ok(c)
+        } else {
+            Ok(c.with_style(&css))
         }
     }
 }

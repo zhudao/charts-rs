@@ -131,16 +131,23 @@ impl PieChart {
         }
         Ok(p)
     }
-    /// Creates a pie chart with custom theme.
-    pub fn new_with_theme(series_list: Vec<Series>, theme: &str) -> PieChart {
+    #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
+    pub(crate) fn new_with_resolved_theme(
+        series_list: Vec<Series>,
+        theme: std::sync::Arc<super::theme::Theme>,
+    ) -> PieChart {
         let mut p = PieChart {
             ..Default::default()
         };
         p.series_list = series_list;
         p.fill_default();
-        p.base.fill_theme(get_theme(theme), &mut p.y_axis_configs);
+        p.base.fill_theme(theme, &mut p.y_axis_configs);
         p.fill_legend_default();
         p
+    }
+    /// Creates a pie chart with custom theme.
+    pub fn new_with_theme(series_list: Vec<Series>, theme: &str) -> PieChart {
+        Self::new_with_resolved_theme(series_list, get_theme(theme))
     }
     /// Creates a pie chart with default theme.
     pub fn new(series_list: Vec<Series>) -> PieChart {
@@ -149,10 +156,13 @@ impl PieChart {
     /// The angle the slices share: a full turn, or what an `end_angle`
     /// after the start angle leaves of it.
     fn span(&self) -> f32 {
+        let start = if self.start_angle.is_finite() {
+            self.start_angle
+        } else {
+            0.0
+        };
         match self.end_angle {
-            Some(end) if end.is_finite() && end > self.start_angle => {
-                (end - self.start_angle).min(360.0)
-            }
+            Some(end) if end.is_finite() && end > start => (end - start).min(360.0),
             _ => 360.0,
         }
     }
@@ -179,8 +189,22 @@ impl PieChart {
         (left, top, right, bottom)
     }
     /// Converts pie chart to svg.
+    pub(crate) fn to_dark_pass(&self, dark: &std::sync::Arc<super::theme::Theme>) -> Self {
+        let light = self.resolved_light_theme();
+        let mut dc = self.clone();
+        dc.base
+            .apply_dark_theme_delta(&mut dc.y_axis_configs, &light, dark);
+        dc
+    }
+    /// Renders the chart to an SVG string.
     pub fn svg(&self) -> canvas::Result<String> {
-        self.canvas()?.svg()
+        super::adaptive::render_chart_svg(
+            self,
+            |c| &c.base,
+            |c| &mut c.base,
+            |c, _light, dark| Ok(c.to_dark_pass(dark)),
+            |c| c.canvas()?.svg(),
+        )
     }
     /// Lays the chart out on a canvas, whose components [`svg`](Self::svg)
     /// serialises: a renderer other than SVG draws them from here.
@@ -194,13 +218,22 @@ impl PieChart {
                 ..Default::default()
             });
         }
+        if c.width() <= 0.0 || c.height() <= 0.0 {
+            return Ok(c);
+        }
 
-        // Missing points contribute nothing; summing the `NIL_VALUE` sentinel
-        // would push the total to -inf and every angle to NaN.
+        // Missing or negative points contribute nothing; summing `NIL_VALUE`
+        // or non-finite floats would push the total to +-inf/NaN.
         let values: Vec<f32> = self
             .series_list
             .iter()
-            .map(|item| item.data.iter().flatten().sum())
+            .map(|item| {
+                item.iter_values()
+                    .filter(|&v| v != NIL_VALUE && v > 0.0)
+                    .map(f64::from)
+                    .fold(0.0_f64, |acc, v| acc + v)
+                    .min(f64::from(f32::MAX)) as f32
+            })
             .collect();
         // The rings of nested pies: the series of a ring share a circle of
         // their own, the lowest ring innermost. Usually there is just one.
@@ -236,8 +269,18 @@ impl PieChart {
             }
         }
         let span = self.span();
+        let start_angle0 = if self.start_angle.is_finite() {
+            self.start_angle
+        } else {
+            0.0
+        };
+        let cfg_radius = if self.radius.is_finite() && self.radius > 0.0 {
+            self.radius
+        } else {
+            150.0
+        };
         // Where the next slice of each ring starts.
-        let mut starts = vec![self.start_angle; ring_count];
+        let mut starts = vec![start_angle0; ring_count];
         let mut radius_double = c.height();
 
         if c.width() < radius_double {
@@ -245,8 +288,8 @@ impl PieChart {
         }
         radius_double *= 0.8;
         let mut r = radius_double / 2.0;
-        if r > self.radius {
-            r = self.radius;
+        if r > cfg_radius {
+            r = cfg_radius;
         }
 
         let mut cx = (c.width() - radius_double) / 2.0 + r;
@@ -256,13 +299,13 @@ impl PieChart {
         if span < 360.0 {
             // How large the hole is depends on the radius, which depends on
             // the room the part takes: twice round settles it.
-            r = self.radius.max(1.0);
+            r = cfg_radius.max(1.0);
             for _ in 0..2 {
                 let hole = (self.inner_radius / r).clamp(0.0, 1.0);
-                let (left, top, right, bottom) = Self::extent(self.start_angle, span, hole);
+                let (left, top, right, bottom) = Self::extent(start_angle0, span, hole);
                 let fit = (c.width() * 0.8 / (right - left).max(0.1))
                     .min(c.height() * 0.8 / (bottom - top).max(0.1));
-                r = fit.min(self.radius).max(1.0);
+                r = fit.min(cfg_radius).max(1.0);
                 cx = c.width() / 2.0 - (left + right) / 2.0 * r;
                 cy = c.height() / 2.0 - (top + bottom) / 2.0 * r;
             }
@@ -303,7 +346,9 @@ impl PieChart {
             label_text: String,
             label_color: Color,
             fade_class: Option<String>,
+            fade_style: Option<String>,
         }
+        let show_css_tip = self.tooltip.show && !self.tooltip.title_only;
         let mut deferred_outer_labels: Vec<OuterLabel> = Vec::new();
         let mut prev_quadrant = u8::MAX;
         let mut prev_end_y = f32::MAX;
@@ -325,15 +370,18 @@ impl PieChart {
             if cr - band_inner < 1.0 {
                 cr = band_inner + 1.0;
             }
-            let (anim_class, anim_style, fade_class) = if let Some(ref a) = self.animation {
-                (
-                    Some("pie-anim".to_string()),
-                    Some(format!("animation-delay:{}ms", index as u32 * a.delay)),
-                    Some("pie-fade".to_string()),
-                )
-            } else {
-                (None, None, None)
-            };
+            let (anim_class, anim_style, fade_class, fade_style) =
+                if let Some(ref a) = self.animation {
+                    let delay = Some(a.delay_style(index));
+                    (
+                        Some("pie-anim".to_string()),
+                        delay.clone(),
+                        Some("pie-fade".to_string()),
+                        delay,
+                    )
+                } else {
+                    (None, None, None, None)
+                };
             let mut pie = Pie {
                 fill: color.into(),
                 cx,
@@ -375,11 +423,13 @@ impl PieChart {
             };
             if let Some(ref t) = tooltip_text {
                 pie.title = Some(t.clone());
-                let trigger = match pie.class.take() {
-                    Some(c) => format!("{c} ct-trigger"),
-                    None => "ct-trigger".to_string(),
-                };
-                pie.class = Some(trigger);
+                if show_css_tip {
+                    let trigger = match pie.class.take() {
+                        Some(c) => format!("{c} ct-trigger"),
+                        None => "ct-trigger".to_string(),
+                    };
+                    pie.class = Some(trigger);
+                }
             }
 
             c.pie(pie);
@@ -392,7 +442,7 @@ impl PieChart {
             let angle = start_angle + half_delta;
             // Hidden hover label, drawn immediately after the slice so the
             // adjacent-sibling CSS rule reveals it on hover.
-            if let Some(text) = tooltip_text {
+            if show_css_tip && let Some(text) = tooltip_text {
                 let p = get_pie_point(cx, cy, (cr + band_inner) / 2.0, angle);
                 c.text(Text {
                     text,
@@ -482,6 +532,7 @@ impl PieChart {
                     label_text,
                     label_color,
                     fade_class,
+                    fade_style,
                 });
                 continue;
             } else {
@@ -539,6 +590,7 @@ impl PieChart {
                     points,
                     symbol: None,
                     class: fade_class.clone(),
+                    style: fade_style.clone(),
                     ..Default::default()
                 });
                 label_margin
@@ -550,6 +602,7 @@ impl PieChart {
                 font_size: Some(self.series.label.font.size),
                 font_color: Some(label_color),
                 class: fade_class,
+                style: fade_style,
                 ..Default::default()
             });
         }
@@ -626,6 +679,7 @@ impl PieChart {
                         points: vec![lbl.anchor, elbow, tail],
                         symbol: None,
                         class: lbl.fade_class.clone(),
+                        style: lbl.fade_style.clone(),
                         ..Default::default()
                     });
                     let mut label_margin = Box {
@@ -650,6 +704,7 @@ impl PieChart {
                         font_size: Some(self.series.label.font.size),
                         font_color: Some(lbl.label_color),
                         class: lbl.fade_class.clone(),
+                        style: lbl.fade_style.clone(),
                         ..Default::default()
                     });
                 }
@@ -662,16 +717,17 @@ impl PieChart {
                 "@keyframes pie-grow{{from{{transform:scale(0)}}to{{transform:scale(1)}}}} \
                  @keyframes pie-fade{{from{{opacity:0}}to{{opacity:1}}}} \
                  .pie-anim{{transform-origin:{}px {}px;animation:pie-grow {}ms {} both}} \
-                 .pie-fade{{animation:pie-fade {}ms {} both}}",
+                 .pie-fade{{animation:pie-fade {}ms {} both}} {}",
                 format_float(cx + c.margin.left),
                 format_float(cy + c.margin.top),
                 anim.duration,
                 anim.safe_easing(),
                 anim.duration,
-                anim.safe_easing()
+                anim.safe_easing(),
+                REDUCED_MOTION_STYLE,
             ));
         }
-        if self.tooltip.show {
+        if show_css_tip {
             if !css.is_empty() {
                 css.push(' ');
             }
